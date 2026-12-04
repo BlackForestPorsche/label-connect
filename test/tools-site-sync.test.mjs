@@ -57,13 +57,13 @@ function popupToolsSyncAction() {
 /**
  * Tab-load:
  * - /unlock: Tools→site ONLY (locked-refresh-remint — no site-session-import)
- * - unlocked pages: site→Tools FIRST so website unlock publishes before any clear
+ * - other pages: page-jar from-gate first (Firefox truth), then extension import
  */
 function shopLoadSyncAction({ onUnlockPage, toolsLocked }) {
   if (onUnlockPage) {
     return toolsLocked ? "tools_to_site_clear_only" : "tools_to_site_then_no_site_import";
   }
-  return "site_import_then_tools_to_site";
+  return "page_from_gate_then_site_import_then_tools_to_site";
 }
 
 test("Tools locked + bridge up clears Firefox gate", () => {
@@ -214,7 +214,7 @@ test("Locked /unlock tab load skips site-session-import publish", () => {
   );
   assert.equal(
     shopLoadSyncAction({ onUnlockPage: false, toolsLocked: false }),
-    "site_import_then_tools_to_site",
+    "page_from_gate_then_site_import_then_tools_to_site",
   );
 });
 

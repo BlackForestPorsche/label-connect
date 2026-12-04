@@ -11,6 +11,8 @@ From **shop-desktop 1.5.11+**, Black Forest Tools **owns** the Labels HTTP serve
 
 Desktop label bench for the DYMO LabelWriter 550. Prints to the CUPS queue **LabelWriter550** on Linux, or the Windows LabelWriter/DYMO printer via PrintTo.
 
+**0.1.62** - Firefox shop home bounce: page-jar from-gate before home handoff so signed-in Tools home is not treated as a PIN pad; leaveUnlock no longer reloads Parts every empty-gate heal; BRIDGE_SYNC will not navigate Cap'n's focused home to handoff.
+
 **0.1.61** - Tools→site handoff: Cap'n's focused home PIN wins even when a background `/unlock` tab reported signed-out (0.1.60 still preferred that report). Locked home `/` takes the same first-party handoff as `/unlock` so Firefox's page jar gets the cookie without typing PIN.
 
 **0.1.60** - Tools→site login sync: handoff targets the home PIN again. 0.1.59 preferred a background `/unlock` tab over bare `/`, so Firefox could set the cookie in a restored unlock tab while Cap'n still saw the home PIN. Unlock leave still restores `next`; leave-unlock debounce only arms after actually leaving `/unlock`.

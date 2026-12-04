@@ -40,6 +40,8 @@
   let pagePullTimer = 0;
   let handoffLeaving = false;
   const FROM_GATE_PATH = "/api/widget/session/from-gate";
+  // Capture before window.fetch is patched below.
+  const originalFetch = window.fetch.bind(window);
 
   function jsonStringField(raw, key) {
     const match = new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]*)"`).exec(String(raw || ""));
@@ -257,6 +259,47 @@
     }
   }
 
+  /**
+   * Page-jar from-gate. Background site-session-import uses the extension cookie
+   * jar; Firefox often has the live gate only in the first-party page jar after a
+   * PIN unlock or handoff. Asking here is the truth for "is this tab signed in?"
+   */
+  async function pageFromGate() {
+    try {
+      const response = await originalFetch(`${location.origin}${FROM_GATE_PATH}`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        credentials: "include",
+        body: "{}",
+        cache: "no-store",
+      });
+      if (!response.ok) return null;
+      const data = await response.json().catch(() => null);
+      const token = data && (data.token || data.accessToken || data.bearer || data.widgetToken);
+      if (!token) return null;
+      return {
+        token: String(token),
+        expiresAt: String(data.expiresAt || data.widgetExpiresAt || ""),
+        person: data.person ? String(data.person) : "",
+        source: "shop-site",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Signed-in Tools home vs UnlockScreen on `/` — URL alone cannot tell. */
+  function homeLooksSignedIn() {
+    try {
+      if (document.querySelector('a[href="/parts"], a[href="/lot"], a[href="/notes"]')) return true;
+      const title = document.querySelector("h1");
+      const text = title && title.textContent ? title.textContent : "";
+      return /BLACK FOREST TOOLS/i.test(text);
+    } catch {
+      return false;
+    }
+  }
+
   async function askShopSession() {
     if (!runtime?.runtime?.sendMessage || handoffLeaving) return;
     if (isFromGateDocument()) {
@@ -284,7 +327,24 @@
         }
         return;
       }
-      // Unlocked page: the 0.1.42 order. Import the shop cookie before Tools sync.
+      // Page jar first. 0.1.61 handed home off whenever background import failed,
+      // even when Cap'n was already on signed-in Tools home — handoff redeem → `/`
+      // every couple seconds (Firefox only; Electron Tools has no Desk content script).
+      const pageSession = await pageFromGate();
+      if (pageSession) {
+        pageGateOk = true;
+        await publish(pageSession);
+        if (handoffLeaving) return;
+        await runtime.runtime.sendMessage({
+          type: "tools-to-site-unlock",
+          forceExchange: false,
+          pageSignedIn: true,
+          pagePerson: pageSession.person || "",
+          shopLoad: true,
+        });
+        return;
+      }
+      // Extension-jar import (Chromium / when cookies.get sees the gate).
       const imported = await runtime.runtime.sendMessage({ type: "site-session-import" });
       if (imported && imported.ok) {
         pageGateOk = true;
@@ -292,15 +352,26 @@
         await runtime.runtime.sendMessage({
           type: "tools-to-site-unlock",
           forceExchange: false,
+          pageSignedIn: true,
+          pagePerson: typeof imported.person === "string" ? imported.person : "",
           shopLoad: true,
         });
         return;
       }
-      // Home `/` also hosts UnlockScreen when locked. Without a first-party handoff
-      // here, Tools→site sync only cookies.set + reload — Firefox's page jar never
-      // sees it, Cap'n keeps typing PIN on home, and a wrong selected person looks
-      // like "PIN does not match".
+      // Home `/` hosts UnlockScreen when locked. Only first-party-handoff when the
+      // page jar really has no gate — never when the Tools grid is already painted.
       if (onHome) {
+        if (homeLooksSignedIn()) {
+          pageGateOk = true;
+          await runtime.runtime.sendMessage({
+            type: "tools-to-site-unlock",
+            forceExchange: false,
+            pageSignedIn: true,
+            pagePerson: "",
+            shopLoad: true,
+          });
+          return;
+        }
         const response = await runtime.runtime.sendMessage({
           type: "tools-to-site-unlock",
           forceExchange: false,
@@ -331,7 +402,6 @@
     await askShopSession();
   }
 
-  const originalFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
     const input = args[0];
     const init = args[1] || {};

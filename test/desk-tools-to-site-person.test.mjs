@@ -332,7 +332,9 @@ test("home PIN wins handoff when /unlock is listed first and nothing is active",
   assert.equal(w.world.tabUpdates[0].id, 1);
 });
 
-test("leave-unlock debounce does not arm when only non-unlock tabs reload", async () => {
+test("leave-unlock debounce does not arm when only Parts would have reloaded", async () => {
+  // Empty-gate heal must not thrash Parts (0.1.62). Debounce arms only after
+  // actually leaving /unlock, so a later unlock leave still runs.
   const w = makeWorld();
   w.toolsUnlock();
   w.world.tabs = [{ id: 1, url: "https://shop.blackforestautomotive.com/parts" }];
@@ -341,7 +343,7 @@ test("leave-unlock debounce does not arm when only non-unlock tabs reload", asyn
     forceExchange: false,
   });
   assert.equal(first.ok, true);
-  assert.deepEqual(w.world.reloads, [1]);
+  assert.deepEqual(w.world.reloads, []);
   assert.equal(w.world.tabUpdates.length, 0);
 
   w.world.reloads = [];
@@ -354,5 +356,44 @@ test("leave-unlock debounce does not arm when only non-unlock tabs reload", asyn
   assert.equal(second.ok, true);
   assert.deepEqual(w.world.tabUpdates, [
     { id: 7, url: "https://shop.blackforestautomotive.com/lot" },
+  ]);
+});
+
+test("empty-gate heal leaves /unlock and reloads home, not Parts", async () => {
+  const w = makeWorld();
+  w.toolsUnlock();
+  w.world.tabs = [
+    { id: 1, url: "https://shop.blackforestautomotive.com/" },
+    { id: 2, url: "https://shop.blackforestautomotive.com/parts" },
+    { id: 3, url: "https://shop.blackforestautomotive.com/unlock?next=/lot" },
+  ];
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(w.world.reloads, [1]);
+  assert.deepEqual(w.world.tabUpdates, [
+    { id: 3, url: "https://shop.blackforestautomotive.com/lot" },
+  ]);
+});
+
+test("person change reloads Parts as well as leaving /unlock", async () => {
+  const w = makeWorld();
+  w.world.jar.set(GATE, "v2.1893456000000.stephen.desk.abc");
+  w.toolsUnlock();
+  w.world.tabs = [
+    { id: 1, url: "https://shop.blackforestautomotive.com/parts" },
+    { id: 2, url: "https://shop.blackforestautomotive.com/unlock" },
+  ];
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+  });
+  assert.equal(result.ok, true);
+  assert.ok(w.world.exchanges >= 1);
+  assert.deepEqual(w.world.reloads, [1]);
+  assert.deepEqual(w.world.tabUpdates, [
+    { id: 2, url: "https://shop.blackforestautomotive.com/" },
   ]);
 });

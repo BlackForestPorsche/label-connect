@@ -34,6 +34,9 @@ test("unlocked shop sync is the 0.1.42 cookies.get then credentials-include from
   assert.equal(src.includes('type: "site-session-import"'), true);
   assert.equal(src.includes("pagePostFromGate"), false);
   assert.equal(src.includes("page-post-from-gate"), false);
+  // 0.1.62: page jar from-gate before home handoff (Firefox bounce fix).
+  assert.equal(src.includes("async function pageFromGate"), true);
+  assert.equal(src.includes("homeLooksSignedIn"), true);
   assert.match(fn, /credentials:\s*"include"/);
   assert.equal(fn.includes("page-post-from-gate"), false);
   assert.equal(fn.includes("scripting.executeScript("), false);
