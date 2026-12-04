@@ -1,6 +1,6 @@
 {
-  "version": "0.1.60",
-  "message": "Desk 0.1.60: Tools\u2192site handoff targets the home PIN again (0.1.59 wrongly preferred a background /unlock tab). Unlock leave still keeps next; leave-unlock debounce only arms after leaving /unlock Hub republish after AMO agreement.",
+  "version": "0.1.61",
+  "message": "Desk 0.1.61: focused home PIN wins Tools→site handoff (background /unlock report no longer steals the ticket); locked home uses first-party handoff like /unlock.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

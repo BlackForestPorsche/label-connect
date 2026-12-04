@@ -263,7 +263,9 @@
       location.replace(`${location.origin}/`);
       return;
     }
-    const onUnlock = /\/unlock\b/i.test(location.pathname || "");
+    const path = String(location.pathname || "").replace(/\/+$/, "") || "/";
+    const onUnlock = /\/unlock\b/i.test(path);
+    const onHome = path === "/";
     try {
       if (onUnlock) {
         runtime.runtime.sendMessage({ type: "site-unlock-page" }).catch(() => {});
@@ -284,7 +286,36 @@
       }
       // Unlocked page: the 0.1.42 order. Import the shop cookie before Tools sync.
       const imported = await runtime.runtime.sendMessage({ type: "site-session-import" });
-      if (imported && imported.ok) pageGateOk = true;
+      if (imported && imported.ok) {
+        pageGateOk = true;
+        if (handoffLeaving) return;
+        await runtime.runtime.sendMessage({
+          type: "tools-to-site-unlock",
+          forceExchange: false,
+          shopLoad: true,
+        });
+        return;
+      }
+      // Home `/` also hosts UnlockScreen when locked. Without a first-party handoff
+      // here, Tools→site sync only cookies.set + reload — Firefox's page jar never
+      // sees it, Cap'n keeps typing PIN on home, and a wrong selected person looks
+      // like "PIN does not match".
+      if (onHome) {
+        const response = await runtime.runtime.sendMessage({
+          type: "tools-to-site-unlock",
+          forceExchange: false,
+          pageSignedIn: false,
+          pagePerson: "",
+          handoffNavigate: false,
+          shopLoad: true,
+        });
+        if (!response || handoffLeaving) return;
+        if (response.handoffUrl && isHandoffUrl(response.handoffUrl)) {
+          handoffLeaving = true;
+          location.assign(response.handoffUrl);
+        }
+        return;
+      }
       if (handoffLeaving) return;
       await runtime.runtime.sendMessage({
         type: "tools-to-site-unlock",
