@@ -1095,7 +1095,7 @@
   let lastLeaveUnlockAt = 0;
   const LEAVE_UNLOCK_DEBOUNCE_MS = 8_000;
 
-  async function reloadShopUnlockTabs({ leaveUnlock = false } = {}) {
+  async function reloadShopUnlockTabs({ leaveUnlock = false, reloadOthers = false } = {}) {
     if (!runtime?.tabs?.query) return { reloaded: 0 };
     let tabs = [];
     try {
@@ -1112,17 +1112,37 @@
     for (const tab of tabs || []) {
       if (tab?.id == null || typeof tab.url !== "string") continue;
       const onUnlock = tab.url.includes("/unlock");
-      if (!leaveUnlock && !onUnlock) continue;
-      try {
-        if (leaveUnlock && onUnlock && runtime.tabs.update) {
-          await runtime.tabs.update(tab.id, { url: unlockLeaveUrl(tab.url, base) });
-          leftUnlock += 1;
-        } else if (runtime.tabs.reload) {
-          await runtime.tabs.reload(tab.id);
-        } else {
+      // leaveUnlock used to reload EVERY shop tab (Parts, Lot, …). That refreshed
+      // Cap'n every empty-gate heal. Leave /unlock; reload bare `/` (PIN or Tools
+      // home needs a fresh gate read); reload deeper pages only on person change.
+      if (leaveUnlock) {
+        if (onUnlock) {
+          if (!runtime.tabs.update) continue;
+          try {
+            await runtime.tabs.update(tab.id, { url: unlockLeaveUrl(tab.url, base) });
+            leftUnlock += 1;
+            reloaded += 1;
+          } catch {
+            // ignore
+          }
           continue;
         }
-        reloaded += 1;
+        const onPinHome = shopPathname(tab.url) === "/";
+        if ((!onPinHome && !reloadOthers) || !runtime.tabs.reload) continue;
+        try {
+          await runtime.tabs.reload(tab.id);
+          reloaded += 1;
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      if (!onUnlock) continue;
+      try {
+        if (runtime.tabs.reload) {
+          await runtime.tabs.reload(tab.id);
+          reloaded += 1;
+        }
       } catch {
         // ignore
       }
@@ -1196,6 +1216,20 @@
       return null;
     }
     return (tabs || []).find((tab) => tab && tab.id != null && isShopPinUrl(tab.url)) || null;
+  }
+
+  /** Prefer /unlock for background handoff — bare `/` may be signed-in Tools home. */
+  async function findShopUnlockTab() {
+    if (!runtime?.tabs?.query) return null;
+    let tabs = [];
+    try {
+      tabs = await runtime.tabs.query({ url: ["https://shop.blackforestautomotive.com/*"] });
+    } catch {
+      return null;
+    }
+    return (
+      (tabs || []).find((tab) => tab && tab.id != null && shopPathname(tab.url) === "/unlock") || null
+    );
   }
 
   /** Path to restore after a first-party handoff (unlock?next=… or the tab you were on). */
@@ -1506,6 +1540,11 @@
           const nav = await navigateShopHandoff(handed.url, tabId);
           navigated = Boolean(nav.navigated);
         }
+        // Do not let a stale pageSignedIn:false keep BRIDGE_SYNC minting handoffs
+        // into Cap'n's signed-in home tab every debounce window.
+        if (navigated || handoffNavigate === false) {
+          lastPageGateReport = null;
+        }
         return {
           ok: true,
           person: fromTools.person,
@@ -1541,7 +1580,9 @@
     const healPage = !gateBefore || differentPerson;
     const shouldReload = healPage || forceExchange;
     if (shouldReload && reloadUnlockTabs) {
-      await reloadShopUnlockTabs({ leaveUnlock: healPage });
+      // Person swap: reload other shop tabs so SPA person cache catches up.
+      // Empty-gate heal: only leave /unlock — do not thrash Parts/home.
+      await reloadShopUnlockTabs({ leaveUnlock: healPage, reloadOthers: differentPerson });
     }
     return {
       ok: true,
@@ -1864,15 +1905,27 @@
         const page = freshPageGateReport();
         // Only a shop tab that said it is signed out. A bare `/` is also the
         // signed-in home, so do not hand off every home tab that has not reported.
+        // Prefer an /unlock tab id for background navigate — active `/` may be the
+        // signed-in Tools grid (isShopPinUrl cannot tell), and navigating that tab
+        // to handoff redeem is the Firefox home bounce Cap'n hit after 0.1.61.
         if (page && page.ok === false && Date.now() - lastHandoffAt >= HANDOFF_DEBOUNCE_MS) {
-          const pin = await findShopPinTab();
+          const unlockOnly = await findShopUnlockTab();
+          const pin = unlockOnly || (await findShopPinTab());
+          const preferred =
+            page.tabId != null && unlockOnly && page.tabId === unlockOnly.id
+              ? page.tabId
+              : unlockOnly
+                ? unlockOnly.id
+                : page.tabId || (pin && pin.id) || null;
           await syncToolsSessionToSite({
             reloadUnlockTabs: true,
             forceExchange: false,
             pageSignedIn: false,
             pagePerson: page.person,
-            tabId: page.tabId || (pin && pin.id) || null,
-            handoffNavigate: true,
+            tabId: preferred,
+            // Background poll must not yank Cap'n's focused home Tools grid.
+            // /unlock content-shop still first-party-assigns when it needs a ticket.
+            handoffNavigate: Boolean(unlockOnly),
             shopLoad: true,
           });
         }

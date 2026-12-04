@@ -1,6 +1,6 @@
 {
-  "version": "0.1.61",
-  "message": "Desk 0.1.61: focused home PIN wins Tools→site handoff (background /unlock report no longer steals the ticket); locked home uses first-party handoff like /unlock.",
+  "version": "0.1.62",
+  "message": "Desk 0.1.62: stop Firefox shop home bounce \u2014 page-jar from-gate before home handoff; leaveUnlock no longer reloads Parts every heal; BRIDGE_SYNC will not yank signed-in home.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }
