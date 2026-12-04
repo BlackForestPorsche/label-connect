@@ -290,6 +290,48 @@ test("home PIN wins handoff over a background /unlock tab", async () => {
   assert.match(w.world.tabUpdates[0].url, /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}$/);
 });
 
+test("active home PIN wins handoff even when preferredTabId is a background /unlock", async () => {
+  // 0.1.60 fixed unlock-over-home when preferred was missing, but a stale /unlock
+  // page report still became preferredTabId and stole the ticket from focused home.
+  const w = makeWorld();
+  w.world.tabs = [
+    { id: 1, url: "https://shop.blackforestautomotive.com/", active: true },
+    { id: 2, url: "https://shop.blackforestautomotive.com/unlock?next=/parts", active: false },
+  ];
+  w.toolsUnlock();
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+    pageSignedIn: false,
+    handoffNavigate: true,
+    tabId: 2,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "tools-handoff");
+  assert.equal(w.world.tabUpdates.length, 1);
+  assert.equal(w.world.tabUpdates[0].id, 1);
+  assert.match(w.world.tabUpdates[0].url, /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}$/);
+});
+
+test("home PIN wins handoff when /unlock is listed first and nothing is active", async () => {
+  const w = makeWorld();
+  w.world.tabs = [
+    { id: 2, url: "https://shop.blackforestautomotive.com/unlock?next=/parts" },
+    { id: 1, url: "https://shop.blackforestautomotive.com/" },
+  ];
+  w.toolsUnlock();
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+    pageSignedIn: false,
+    handoffNavigate: true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "tools-handoff");
+  assert.equal(w.world.tabUpdates.length, 1);
+  assert.equal(w.world.tabUpdates[0].id, 1);
+});
+
 test("leave-unlock debounce does not arm when only non-unlock tabs reload", async () => {
   const w = makeWorld();
   w.toolsUnlock();

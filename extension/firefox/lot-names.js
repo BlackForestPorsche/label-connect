@@ -1242,12 +1242,17 @@
     }
     const shop = (tabs || []).filter((tab) => tab && tab.id != null);
     const preferred = shop.find((tab) => tab.id === preferredTabId);
-    // Live PIN is UnlockScreen on `/` as well as `/unlock`. Prefer the caller's tab,
-    // else the first PIN tab — do NOT prefer a background `/unlock` over home `/`.
-    // 0.1.59 did that and left Cap'n staring at the home PIN while handoff ran in
-    // a restored unlock tab (cookie set, visible tab never updated).
-    const pin = shop.find((tab) => isShopPinUrl(tab.url));
-    const target = preferred || pin;
+    // Live PIN is UnlockScreen on `/` as well as `/unlock`.
+    // Cap'n's focused PIN tab must win: a stale page report from a background
+    // `/unlock` tab often becomes preferredTabId, and 0.1.60 still handed the
+    // one-time ticket there while home UnlockScreen stayed on screen.
+    // Prefer active PIN → home `/` → `/unlock` → any other PIN tab.
+    const activePin = shop.find((tab) => tab.active && isShopPinUrl(tab.url));
+    const homePin = shop.find((tab) => shopPathname(tab.url) === "/");
+    const unlockPin = shop.find((tab) => shopPathname(tab.url) === "/unlock");
+    const pin =
+      activePin || homePin || unlockPin || shop.find((tab) => isShopPinUrl(tab.url)) || null;
+    const target = activePin || preferred || pin;
     if (!target) return { navigated: false };
     try {
       await runtime.tabs.update(target.id, { url: withHandoffNext(url, target.url) });
