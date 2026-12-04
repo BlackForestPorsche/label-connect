@@ -216,7 +216,7 @@ test("home PIN tab is handed off when Tools is signed in", async () => {
   assert.match(w.world.tabUpdates[0].url, /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}$/);
 });
 
-test("/unlock tab is sent home after Tools fills an empty gate", async () => {
+test("/unlock tab returns to next after Tools fills an empty gate", async () => {
   const w = makeWorld();
   w.world.tabs = [{ id: 7, url: "https://shop.blackforestautomotive.com/unlock?next=/lot" }];
   w.toolsUnlock();
@@ -227,7 +227,43 @@ test("/unlock tab is sent home after Tools fills an empty gate", async () => {
   assert.equal(result.ok, true);
   assert.equal(w.gate(), true);
   assert.deepEqual(w.world.tabUpdates, [
-    { id: 7, url: "https://shop.blackforestautomotive.com/" },
+    { id: 7, url: "https://shop.blackforestautomotive.com/lot" },
   ]);
   assert.equal(w.world.reloads.length, 0);
+});
+
+test("/unlock without next still goes home after Tools fills an empty gate", async () => {
+  const w = makeWorld();
+  w.world.tabs = [{ id: 8, url: "https://shop.blackforestautomotive.com/unlock" }];
+  w.toolsUnlock();
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(w.gate(), true);
+  assert.deepEqual(w.world.tabUpdates, [
+    { id: 8, url: "https://shop.blackforestautomotive.com/" },
+  ]);
+  assert.equal(w.world.reloads.length, 0);
+});
+
+test("handoff from /unlock?next=/parts keeps Parts on the ticket URL", async () => {
+  const w = makeWorld();
+  w.world.tabs = [{ id: 9, url: "https://shop.blackforestautomotive.com/unlock?next=/parts" }];
+  w.toolsUnlock();
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+    pageSignedIn: false,
+    handoffNavigate: true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "tools-handoff");
+  assert.equal(w.world.tabUpdates.length, 1);
+  assert.equal(w.world.tabUpdates[0].id, 9);
+  assert.match(
+    w.world.tabUpdates[0].url,
+    /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}\?next=%2Fparts$/,
+  );
 });

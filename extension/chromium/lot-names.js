@@ -1072,9 +1072,29 @@
   /**
    * After Tools → Firefox exchange, the shop SPA will not notice a new gate on its own.
    * `/unlock` never checks the cookie in beforeLoad (it polls), and other pages cache
-   * the previous person. Send `/unlock` home and reload every other shop tab when the
-   * person changed or the jar was empty. Otherwise only reload `/unlock` tabs.
+   * the previous person. Send `/unlock` back to its `next` path (or home) and reload
+   * every other shop tab when the person changed or the jar was empty. Otherwise only
+   * reload `/unlock` tabs. Never force bare `/` when `next` names a shop path — that
+   * was bouncing Parts (and the rest) to Tools home every heal.
    */
+  function unlockLeaveUrl(tabUrl, base) {
+    const root = String(base || "").replace(/\/+$/, "");
+    try {
+      const next = new URL(tabUrl).searchParams.get("next");
+      if (typeof next === "string" && next.startsWith("/") && !next.startsWith("//")) {
+        const path = next.split("?")[0].split("#")[0];
+        if (path === "/unlock" || path === "/set-pin") return `${root}/`;
+        return `${root}${next.startsWith("/") ? next : `/${next}`}`;
+      }
+    } catch {
+      // fall through
+    }
+    return `${root}/`;
+  }
+
+  let lastLeaveUnlockAt = 0;
+  const LEAVE_UNLOCK_DEBOUNCE_MS = 8_000;
+
   async function reloadShopUnlockTabs({ leaveUnlock = false } = {}) {
     if (!runtime?.tabs?.query) return { reloaded: 0 };
     let tabs = [];
@@ -1084,6 +1104,13 @@
       return { reloaded: 0 };
     }
     const base = await shopBaseUrl();
+    if (leaveUnlock) {
+      const nowMs = Date.now();
+      if (nowMs - lastLeaveUnlockAt < LEAVE_UNLOCK_DEBOUNCE_MS) {
+        return { reloaded: 0, skipped: "leave_unlock_debounce" };
+      }
+      lastLeaveUnlockAt = nowMs;
+    }
     let reloaded = 0;
     for (const tab of tabs || []) {
       if (tab?.id == null || typeof tab.url !== "string") continue;
@@ -1091,7 +1118,7 @@
       if (!leaveUnlock && !onUnlock) continue;
       try {
         if (leaveUnlock && onUnlock && runtime.tabs.update) {
-          await runtime.tabs.update(tab.id, { url: `${base}/` });
+          await runtime.tabs.update(tab.id, { url: unlockLeaveUrl(tab.url, base) });
         } else if (runtime.tabs.reload) {
           await runtime.tabs.reload(tab.id);
         } else {
@@ -1170,6 +1197,39 @@
     return (tabs || []).find((tab) => tab && tab.id != null && isShopPinUrl(tab.url)) || null;
   }
 
+  /** Path to restore after a first-party handoff (unlock?next=… or the tab you were on). */
+  function shopReturnPath(tabUrl) {
+    try {
+      const parsed = new URL(tabUrl);
+      if (parsed.pathname.includes("/unlock")) {
+        const next = parsed.searchParams.get("next");
+        if (typeof next === "string" && next.startsWith("/") && !next.startsWith("//")) {
+          const path = next.split("?")[0].split("#")[0];
+          if (path === "/unlock" || path === "/set-pin") return "/";
+          return next.split("#")[0];
+        }
+        return "/";
+      }
+      const path = `${parsed.pathname || "/"}${parsed.search || ""}`;
+      if (path.startsWith("/api/") || path.startsWith("/_serverFn/")) return "/";
+      return path || "/";
+    } catch {
+      return "/";
+    }
+  }
+
+  function withHandoffNext(url, tabUrl) {
+    const next = shopReturnPath(tabUrl);
+    if (!next || next === "/") return url;
+    try {
+      const parsed = new URL(url);
+      parsed.searchParams.set("next", next);
+      return parsed.toString();
+    } catch {
+      return url;
+    }
+  }
+
   /** Open the handoff in the signed-out shop tab. One tab: the ticket is single-use. */
   async function navigateShopHandoff(url, preferredTabId) {
     if (!url || !runtime?.tabs?.query || !runtime?.tabs?.update) return { navigated: false };
@@ -1182,10 +1242,13 @@
     const shop = (tabs || []).filter((tab) => tab && tab.id != null);
     const preferred = shop.find((tab) => tab.id === preferredTabId);
     const pin = shop.find((tab) => isShopPinUrl(tab.url));
-    const target = preferred || pin;
+    // Prefer a real shop page over bare `/` — `/` is also the signed-in home, and
+    // treating it as the PIN tab was yanking Cap'n off Parts onto Tools home.
+    const unlockOnly = shop.find((tab) => tab.url && String(tab.url).includes("/unlock"));
+    const target = preferred || unlockOnly || pin;
     if (!target) return { navigated: false };
     try {
-      await runtime.tabs.update(target.id, { url });
+      await runtime.tabs.update(target.id, { url: withHandoffNext(url, target.url) });
       return { navigated: true, tabId: target.id };
     } catch {
       return { navigated: false };
