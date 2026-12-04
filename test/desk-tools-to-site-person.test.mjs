@@ -267,3 +267,50 @@ test("handoff from /unlock?next=/parts keeps Parts on the ticket URL", async () 
     /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}\?next=%2Fparts$/,
   );
 });
+
+test("home PIN wins handoff over a background /unlock tab", async () => {
+  // 0.1.59 preferred any /unlock over bare `/`, so a restored unlock tab ate the
+  // ticket while Cap'n kept staring at the home PIN (cookie set, visible tab stale).
+  const w = makeWorld();
+  w.world.tabs = [
+    { id: 1, url: "https://shop.blackforestautomotive.com/" },
+    { id: 2, url: "https://shop.blackforestautomotive.com/unlock?next=/parts" },
+  ];
+  w.toolsUnlock();
+  const result = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+    pageSignedIn: false,
+    handoffNavigate: true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.source, "tools-handoff");
+  assert.equal(w.world.tabUpdates.length, 1);
+  assert.equal(w.world.tabUpdates[0].id, 1);
+  assert.match(w.world.tabUpdates[0].url, /\/api\/widget\/session\/handoff\/[A-Za-z0-9_-]{20,}$/);
+});
+
+test("leave-unlock debounce does not arm when only non-unlock tabs reload", async () => {
+  const w = makeWorld();
+  w.toolsUnlock();
+  w.world.tabs = [{ id: 1, url: "https://shop.blackforestautomotive.com/parts" }];
+  const first = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+  });
+  assert.equal(first.ok, true);
+  assert.deepEqual(w.world.reloads, [1]);
+  assert.equal(w.world.tabUpdates.length, 0);
+
+  w.world.reloads = [];
+  w.world.jar.set(GATE, "v2.1893456000000.stephen.desk.abc");
+  w.world.tabs = [{ id: 7, url: "https://shop.blackforestautomotive.com/unlock?next=/lot" }];
+  const second = await w.api.syncToolsSessionToSite({
+    reloadUnlockTabs: true,
+    forceExchange: false,
+  });
+  assert.equal(second.ok, true);
+  assert.deepEqual(w.world.tabUpdates, [
+    { id: 7, url: "https://shop.blackforestautomotive.com/lot" },
+  ]);
+});

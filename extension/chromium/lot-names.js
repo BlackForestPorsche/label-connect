@@ -1104,14 +1104,11 @@
       return { reloaded: 0 };
     }
     const base = await shopBaseUrl();
-    if (leaveUnlock) {
-      const nowMs = Date.now();
-      if (nowMs - lastLeaveUnlockAt < LEAVE_UNLOCK_DEBOUNCE_MS) {
-        return { reloaded: 0, skipped: "leave_unlock_debounce" };
-      }
-      lastLeaveUnlockAt = nowMs;
+    if (leaveUnlock && Date.now() - lastLeaveUnlockAt < LEAVE_UNLOCK_DEBOUNCE_MS) {
+      return { reloaded: 0, skipped: "leave_unlock_debounce" };
     }
     let reloaded = 0;
+    let leftUnlock = 0;
     for (const tab of tabs || []) {
       if (tab?.id == null || typeof tab.url !== "string") continue;
       const onUnlock = tab.url.includes("/unlock");
@@ -1119,6 +1116,7 @@
       try {
         if (leaveUnlock && onUnlock && runtime.tabs.update) {
           await runtime.tabs.update(tab.id, { url: unlockLeaveUrl(tab.url, base) });
+          leftUnlock += 1;
         } else if (runtime.tabs.reload) {
           await runtime.tabs.reload(tab.id);
         } else {
@@ -1129,7 +1127,10 @@
         // ignore
       }
     }
-    return { reloaded };
+    // Only arm the debounce after we actually left an /unlock tab. Reloading Parts
+    // (or home) alone must not block a later leave when Cap'n lands on /unlock.
+    if (leaveUnlock && leftUnlock > 0) lastLeaveUnlockAt = Date.now();
+    return { reloaded, leftUnlock };
   }
 
   /**
@@ -1241,11 +1242,12 @@
     }
     const shop = (tabs || []).filter((tab) => tab && tab.id != null);
     const preferred = shop.find((tab) => tab.id === preferredTabId);
+    // Live PIN is UnlockScreen on `/` as well as `/unlock`. Prefer the caller's tab,
+    // else the first PIN tab — do NOT prefer a background `/unlock` over home `/`.
+    // 0.1.59 did that and left Cap'n staring at the home PIN while handoff ran in
+    // a restored unlock tab (cookie set, visible tab never updated).
     const pin = shop.find((tab) => isShopPinUrl(tab.url));
-    // Prefer a real shop page over bare `/` — `/` is also the signed-in home, and
-    // treating it as the PIN tab was yanking Cap'n off Parts onto Tools home.
-    const unlockOnly = shop.find((tab) => tab.url && String(tab.url).includes("/unlock"));
-    const target = preferred || unlockOnly || pin;
+    const target = preferred || pin;
     if (!target) return { navigated: false };
     try {
       await runtime.tabs.update(target.id, { url: withHandoffNext(url, target.url) });
