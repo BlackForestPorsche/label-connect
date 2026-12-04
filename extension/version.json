@@ -1,6 +1,6 @@
 {
-  "version": "0.1.59",
-  "message": "Desk 0.1.59: shop unlock heal keeps your page (Parts, Lot, …) instead of always sending Firefox tabs to Tools home.",
+  "version": "0.1.60",
+  "message": "Desk 0.1.60: Tools→site handoff targets the home PIN again (0.1.59 wrongly preferred a background /unlock tab). Unlock leave still keeps next; leave-unlock debounce only arms after leaving /unlock.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

@@ -11,6 +11,8 @@ From **shop-desktop 1.5.11+**, Black Forest Tools **owns** the Labels HTTP serve
 
 Desktop label bench for the DYMO LabelWriter 550. Prints to the CUPS queue **LabelWriter550** on Linux, or the Windows LabelWriter/DYMO printer via PrintTo.
 
+**0.1.60** - Tools→site login sync: handoff targets the home PIN again. 0.1.59 preferred a background `/unlock` tab over bare `/`, so Firefox could set the cookie in a restored unlock tab while Cap'n still saw the home PIN. Unlock leave still restores `next`; leave-unlock debounce only arms after actually leaving `/unlock`.
+
 **0.1.59** - Shop unlock heal keeps your page: leaving `/unlock` and Tools→site handoff restore `next` (Parts, Lot, …) instead of always dumping Firefox tabs on Tools home; debounce leave-unlock thrash.
 
 **0.1.32** - Windows parity: real LabelWriter/DYMO print on Windows. PDF is rendered with the built-in Windows PDF renderer and printed through the spooler at the matching DYMO paper (no PDF reader needed); falls back to SumatraPDF, then the shell PrintTo verb. `/api/printer` reports the Windows queue (name, port, offline/printing). Tools-friendly env: `LABELS_DATA_DIR`, `LABELS_HOST` (loopback by default on Windows), `LABELS_PRINTER`, `LABELS_WIN_PRINT=auto|native|sumatra|printto`, `LABELS_WIN_ROTATE=cw|ccw|none`, `LABELS_WIN_DPI`, `LABELS_SUMATRA`. Shop origin may read `GET /api/printer` and dry-run `print-ro` (CORS + Private Network Access preflight); real prints are not CORS-open. Gate/lock stays on Tools `:8788`, never here.
