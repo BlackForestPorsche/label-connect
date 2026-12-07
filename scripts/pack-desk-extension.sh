@@ -5,6 +5,7 @@
 #   Black.Forest.Desk-<ver>.xpi              (self-dist + update_url)
 #   Black.Forest.Desk-<ver>-amo-hosted.xpi   (Hub “On this site”; no update_url)
 #   Black.Forest.Desk-chromium.zip
+#   install-desk-chromium.ps1          (Windows Chrome/Edge helper)
 #   updates.json  (Firefox gecko.update_url manifest)
 # Also keeps the gecko-id XPI name for scripts/install-desk-extension-firefox.sh
 # and a versioned XPI for update_link stability.
@@ -75,6 +76,11 @@ rm -f "$CHROME_LEGACY" "$CHROME_STABLE"
 cp -f "$CHROME_STABLE" "$CHROME_LEGACY"
 
 cp -f "$ROOT/extension/version.json" "$DIST/version.json"
+
+# Windows Chrome / Edge one-shot helper (download zip → permanent folder → open extensions)
+PS1_SRC="$ROOT/scripts/install-desk-chromium.ps1"
+PS1_DIST="$DIST/install-desk-chromium.ps1"
+cp -f "$PS1_SRC" "$PS1_DIST"
 
 # Firefox update manifest for browser_specific_settings.gecko.update_url
 bash "$ROOT/scripts/generate-desk-updates-json.sh" >/dev/null

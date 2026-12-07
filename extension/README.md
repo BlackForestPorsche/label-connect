@@ -19,6 +19,7 @@ Stable GitHub Release assets (tag `desk-extension`):
 | **Firefox (self-dist)** | `Black.Forest.Desk.xpi` / `Black.Forest.Desk-<ver>.xpi` | https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk.xpi |
 | **Firefox updates.json** | `updates.json` | https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/updates.json |
 | **Chrome / Edge** | `Black.Forest.Desk-chromium.zip` | https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk-chromium.zip |
+| **Chrome / Edge (Windows helper)** | `install-desk-chromium.ps1` | https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/install-desk-chromium.ps1 |
 
 Release page / latest: https://github.com/BlackForestPorsche/label-connect/releases/latest
 
@@ -84,15 +85,31 @@ bash scripts/install-desk-extension-firefox.sh
 
 ## Install — Chrome / Edge (Chromium MV3)
 
-Package folder: `extension/chromium/` (same sibling layout as Firefox: `manifest.json` + `popup.html` at folder root).
+Same Desk package as Firefox: Create R/O → Labels, SSF On-the-Lot dropdown, Tools `:8788` ↔ shop gate sync.
+
+### Windows coworkers (preferred)
+
+One-shot helper unpacks the zip under `%LOCALAPPDATA%\BlackForest\Desk-chromium` and opens the extensions page:
+
+```powershell
+powershell -ExecutionPolicy Bypass -Command "irm https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/install-desk-chromium.ps1 | iex"
+```
+
+Then **Load unpacked** once (Developer mode) on that folder. Chrome/Edge cannot silent-install from a zip until Chrome Web Store / Edge Add-ons is live.
+
+### From the release zip
+
+Download `Black.Forest.Desk-chromium.zip`, unzip into a permanent folder (manifest at its root), Load unpacked on that folder. Updates: popup **Download update** → unzip over the same folder → **Reload Desk**.
+
+### From git (dev)
+
+Package folder: `extension/chromium/` (`manifest.json` + `popup.html` at folder root).
 
 1. `npm run sync-extension`
-2. `chrome://extensions` / `edge://extensions` → Developer mode → **Load unpacked** → `label-connect/extension/chromium` (the folder that contains `manifest.json` and `popup.html`)
-3. Leave that path forever; after `git pull` / `update-desk-extension.sh`, click **Reload** on the card when the version badge shows `↑`
+2. `chrome://extensions` / `edge://extensions` → Developer mode → **Load unpacked** → `label-connect/extension/chromium`
+3. Leave that path forever; after `git pull` / `update-desk-extension.sh`, click **Reload** when the version badge shows `↑`
 
-**From the release zip (no git):** download `Black.Forest.Desk-chromium.zip`, unzip into a permanent folder (manifest at its root), Load unpacked on that folder. Update from the popup: **Check for extension update** → **Download update** → unzip over the same folder → **Reload Desk**. Chromium has no signed self-update until a Chrome Web Store / Edge Add-ons listing exists.
-
-Desk behaves the same as Firefox on Chrome/Edge (Create RO print, SSF lot dropdown, Tools :8788 login/lock sync, sticky lock latch, green/red toolbar icon). The MV3 service worker is woken every 30s (`desk-bridge-wake` alarm) so the Tools bridge poll resumes after Chromium suspends it.
+The MV3 service worker is woken every 30s (`desk-bridge-wake` alarm) so the Tools bridge poll resumes after Chromium suspends it.
 
 Tests: `npm test` (unit + manifest parity) and `npm run test:chromium` (drives real Chrome/Edge with the unpacked extension; skips when no browser is installed). Regenerate the static fallback icons with `node scripts/gen-chromium-icons.mjs`.
 

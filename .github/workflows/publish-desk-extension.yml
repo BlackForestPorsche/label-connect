@@ -45,6 +45,7 @@ jobs:
           ls -la extension/dist/
           test -f extension/dist/Black.Forest.Desk.xpi
           test -f extension/dist/Black.Forest.Desk-chromium.zip
+          test -f extension/dist/install-desk-chromium.ps1
           test -f extension/dist/updates.json
           # AMO Hub “On this site” pack (no update_url) — versioned name from extension/version.json
           VER="$(python3 -c "import json; print(json.load(open('extension/version.json'))['version'])")"

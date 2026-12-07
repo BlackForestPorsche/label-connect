@@ -75,6 +75,15 @@ function applyCors(req, res, url) {
       res.end();
       return true;
     }
+    // Harden: block random web Origins on mutating routes. Desk extension Origins
+    // are allowed in corsAllowed (Create R/O print). Empty Origin still falls through.
+    if (req.method === "POST" || req.method === "PUT") {
+      send(res, 403, {
+        error: "origin_not_allowed",
+        message: "This Labels service does not allow that web origin.",
+      });
+      return true;
+    }
     return false;
   }
   res.setHeader("access-control-allow-origin", origin);
