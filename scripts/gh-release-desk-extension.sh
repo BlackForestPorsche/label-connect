@@ -12,9 +12,10 @@ DIST="$ROOT/extension/dist"
 TAG="desk-extension"
 XPI="$DIST/Black.Forest.Desk.xpi"
 CHROME="$DIST/Black.Forest.Desk-chromium.zip"
+PS1="$DIST/install-desk-chromium.ps1"
 UPDATES="$DIST/updates.json"
 
-if [[ ! -f "$XPI" || ! -f "$CHROME" ]]; then
+if [[ ! -f "$XPI" || ! -f "$CHROME" || ! -f "$PS1" ]]; then
   bash "$ROOT/scripts/pack-desk-extension.sh" >/dev/null
 fi
 
@@ -35,7 +36,7 @@ if [[ ! -f "$UPDATES" ]]; then
   bash "$ROOT/scripts/generate-desk-updates-json.sh" >/dev/null
 fi
 
-if [[ ! -f "$XPI" || ! -f "$CHROME" || ! -f "$UPDATES" || ! -f "$XPI_AMO" || ! -f "$XPI_HUB_ZIP" ]]; then
+if [[ ! -f "$XPI" || ! -f "$CHROME" || ! -f "$PS1" || ! -f "$UPDATES" || ! -f "$XPI_AMO" || ! -f "$XPI_HUB_ZIP" ]]; then
   echo "Missing packed assets under $DIST" >&2
   exit 1
 fi
@@ -56,7 +57,8 @@ Black Forest Desk browser extension **v${VER}**
 - **Firefox (self-dist + update_url):** [Black.Forest.Desk.xpi](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk.xpi) / [Black.Forest.Desk-${VER}.xpi](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk-${VER}.xpi)
 - **Firefox (AMO Hub “On this site”):** [Black.Forest.Desk-${VER}-amo-hosted.xpi](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk-${VER}-amo-hosted.xpi) — no \`update_url\`
 - **Firefox update manifest:** [updates.json](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/updates.json)
-- **Chrome / Edge:** [Black.Forest.Desk-chromium.zip](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk-chromium.zip)
+- **Chrome / Edge zip:** [Black.Forest.Desk-chromium.zip](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/Black.Forest.Desk-chromium.zip)
+- **Chrome / Edge Windows helper:** [install-desk-chromium.ps1](https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/install-desk-chromium.ps1)
 
 Signing: ${SIGNED_NOTE}
 
@@ -73,12 +75,16 @@ Latest: https://github.com/BlackForestPorsche/label-connect/releases/latest
 
 **Temporary add-ons** and unsigned \`update-desk-extension.sh\` sideloads are **not** durable auto-update. Sideload **skips** when a Hub-signed Desk is already installed.
 
-### Chrome / Edge (Chromium 110+)
-1. Download \`Black.Forest.Desk-chromium.zip\` and unzip it into a permanent folder (for example \`C:\\Desk\\chromium\` — the folder that contains \`manifest.json\`).
-2. \`chrome://extensions\` or \`edge://extensions\` → turn on **Developer mode** → **Load unpacked** → pick that folder.
-3. Pin the Desk icon. Updates: open the popup → **Download update**, unzip over the same folder, then **Reload Desk** (or press Reload on the extension card).
+### Chrome / Edge (Chromium 110+) — Windows coworkers
+**Preferred:** run the helper (downloads + unpacks under \`%LOCALAPPDATA%\\BlackForest\\Desk-chromium\`, opens the extensions page):
+\`\`\`
+powershell -ExecutionPolicy Bypass -Command "irm https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/install-desk-chromium.ps1 | iex"
+\`\`\`
+Then **Load unpacked** once (Developer mode) on that folder — Chrome/Edge cannot silent-install from a zip until a store listing is live.
 
-No Chrome Web Store / Edge Add-ons listing yet, so there is no silent auto-update on Chromium. Keep Load unpacked on one folder forever.
+**Manual:** download \`Black.Forest.Desk-chromium.zip\` → unzip to a permanent folder → \`chrome://extensions\` / \`edge://extensions\` → Developer mode → **Load unpacked**.
+
+Updates: Desk popup → **Download update** → unzip over the same folder → **Reload Desk**. Same features as Firefox Desk (Create R/O print, SSF lot dropdown, shop gate sync).
 NOTES
 
 delete_named_assets() {
@@ -89,7 +95,8 @@ delete_named_assets() {
     "Black.Forest.Desk-${VER}-amo-hosted.xpi" \
     "Black.Forest.Desk-${VER}-hub-upload.zip" \
     "updates.json" \
-    "Black.Forest.Desk-chromium.zip"
+    "Black.Forest.Desk-chromium.zip" \
+    "install-desk-chromium.ps1"
   do
     asset_id="$(
       gh api "repos/BlackForestPorsche/label-connect/releases/tags/${TAG}" \
@@ -102,7 +109,7 @@ delete_named_assets() {
 }
 
 upload_assets() {
-  gh release upload "$TAG" "$XPI" "$XPI_VERSIONED" "$XPI_AMO" "$XPI_HUB_ZIP" "$UPDATES" "$CHROME" --clobber
+  gh release upload "$TAG" "$XPI" "$XPI_VERSIONED" "$XPI_AMO" "$XPI_HUB_ZIP" "$UPDATES" "$CHROME" "$PS1" --clobber
 }
 
 if gh release view "$TAG" >/dev/null 2>&1; then
@@ -118,7 +125,7 @@ if gh release view "$TAG" >/dev/null 2>&1; then
     --notes-file "$NOTES_FILE" \
     --latest
 else
-  gh release create "$TAG" "$XPI" "$XPI_VERSIONED" "$XPI_AMO" "$UPDATES" "$CHROME" \
+  gh release create "$TAG" "$XPI" "$XPI_VERSIONED" "$XPI_AMO" "$XPI_HUB_ZIP" "$UPDATES" "$CHROME" "$PS1" \
     --title "Black Forest Desk v${VER}" \
     --notes-file "$NOTES_FILE" \
     --latest
@@ -128,3 +135,4 @@ echo "Published $TAG v${VER}"
 echo "https://github.com/BlackForestPorsche/label-connect/releases/download/${TAG}/Black.Forest.Desk.xpi"
 echo "https://github.com/BlackForestPorsche/label-connect/releases/download/${TAG}/updates.json"
 echo "https://github.com/BlackForestPorsche/label-connect/releases/download/${TAG}/Black.Forest.Desk-chromium.zip"
+echo "https://github.com/BlackForestPorsche/label-connect/releases/download/${TAG}/install-desk-chromium.ps1"
