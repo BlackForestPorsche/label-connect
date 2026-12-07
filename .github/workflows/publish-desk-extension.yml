@@ -2,8 +2,8 @@ name: publish-desk-extension
 # Publishes stable GitHub Release tag `desk-extension` (XPI + updates.json + chromium zip).
 # Main-only (+ workflow_dispatch): feature-branch pushes must not publish (PR #11).
 # Unsigned pack/publish stays green when AMO secrets are absent; signing is optional.
-# AMO "Version X already exists" is expected when main lands fixes without a bump —
-# sign-desk-extension.sh reuses the release XPI and stays green (no failure email).
+# AMO "Version X already exists" / IP Forbidden / other sign failures: reuse release
+# XPI when possible, else soft-skip so chromium zip + Windows helper still publish.
 # Secrets (repo Actions — never paste into chat):
 #   WEB_EXT_API_KEY + WEB_EXT_API_SECRET
 #   or AMO_JWT_ISSUER + AMO_JWT_SECRET
@@ -18,6 +18,7 @@ on:
       - "scripts/gh-release-desk-extension.sh"
       - "scripts/generate-desk-updates-json.sh"
       - "scripts/sign-desk-extension.sh"
+      - "scripts/install-desk-chromium.ps1"
       - "extension/firefox/**"
       - "extension/chromium/**"
       - "extension/shared/**"
@@ -66,10 +67,25 @@ jobs:
             echo "::notice::AMO / web-ext secrets missing — publishing unsigned XPI + updates.json. Job stays green. Add WEB_EXT_API_KEY + WEB_EXT_API_SECRET (or AMO_JWT_ISSUER + AMO_JWT_SECRET) for a Mozilla-signed installable XPI. Never paste JWT values into chat — only GitHub Settings → Secrets."
             exit 0
           fi
-          bash scripts/sign-desk-extension.sh
+          # Soft-skip on AMO IP block / version conflict — never block chromium publish.
+          set +e
+          SIGN_OUT="$(bash scripts/sign-desk-extension.sh 2>&1)"
+          SIGN_RC=$?
+          set -e
+          printf '%s\n' "$SIGN_OUT"
           bash scripts/generate-desk-updates-json.sh
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-          echo "::notice::AMO web-ext sign succeeded (unlisted / self-dist). Signed XPI will be published to desk-extension release."
+          if [[ "$SIGN_RC" -ne 0 ]]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::sign-desk-extension.sh exited ${SIGN_RC}; publishing packed assets unsigned."
+            exit 0
+          fi
+          if printf '%s\n' "$SIGN_OUT" | grep -q 'SIGN_SKIPPED=1'; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::AMO sign soft-skipped — publishing packed unsigned XPI + chromium assets."
+          else
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::AMO web-ext sign finished (signed or reused). Publishing desk-extension release assets."
+          fi
           ls -la extension/dist/
       - name: Publish desk-extension release (XPI + updates.json + chromium)
         env:

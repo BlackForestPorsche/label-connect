@@ -7,6 +7,8 @@
 # When AMO returns "Version X already exists", reuse the signed XPI already on the
 # desk-extension GitHub Release (same version cannot be re-signed) so the job stays
 # green and Logan is not flooded with expected Conflict emails.
+# Other AMO failures (IP block / Forbidden / transient) also try release reuse, then
+# soft-skip so pack + chromium zip / Windows helper still publish unsigned.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -77,25 +79,42 @@ npx --yes web-ext@8 sign \
 SIGN_RC=${PIPESTATUS[0]}
 set -e
 
+soft_skip_unsigned() {
+  local reason="$1"
+  echo "SIGN_SKIPPED=1"
+  echo "SIGN_REUSED=0"
+  echo "::warning::AMO sign skipped (${reason}) — publishing packed unsigned XPI + chromium assets. Hub-signed installs are unchanged."
+  exit 0
+}
+
+try_reuse_or_skip() {
+  local reason="$1"
+  if reuse_signed_from_release; then
+    SIGNED="$(ls -t "$ART"/*.xpi 2>/dev/null | head -1 || true)"
+    if [[ -n "$SIGNED" && -f "$SIGNED" ]]; then
+      install_signed "$SIGNED"
+      echo "SIGN_SKIPPED=0"
+      echo "SIGN_REUSED=1"
+      echo "Signed (reused from release): $SIGNED"
+      echo "Published copies: Black.Forest.Desk.xpi Black.Forest.Desk-${VER}.xpi"
+      exit 0
+    fi
+  fi
+  soft_skip_unsigned "$reason"
+}
+
 if [[ "$SIGN_RC" -ne 0 ]]; then
   if grep -qE 'Version[[:space:]]+[0-9.]+[[:space:]]+already exists' "$SIGN_LOG" \
     || grep -qE '"version"[[:space:]]*:[[:space:]]*\[[^]]*already exists' "$SIGN_LOG"; then
-    if reuse_signed_from_release; then
-      SIGNED="$(ls -t "$ART"/*.xpi 2>/dev/null | head -1 || true)"
-      if [[ -n "$SIGNED" && -f "$SIGNED" ]]; then
-        install_signed "$SIGNED"
-        echo "SIGN_SKIPPED=0"
-        echo "SIGN_REUSED=1"
-        echo "Signed (reused from release): $SIGNED"
-        echo "Published copies: Black.Forest.Desk.xpi Black.Forest.Desk-${VER}.xpi"
-        exit 0
-      fi
-    fi
-    echo "AMO version ${VER} already exists and release reuse failed." >&2
-    exit 1
+    try_reuse_or_skip "version ${VER} already exists on AMO"
   fi
-  echo "web-ext sign failed (exit ${SIGN_RC})" >&2
-  exit "$SIGN_RC"
+  # GitHub Actions runners share IPs; AMO sometimes blocks with Forbidden / policy.
+  # Do not fail the publish job — chromium zip + Windows helper must still ship.
+  if grep -qiE 'Forbidden|IP address has been blocked|Multiple submissions|rate.?limit|ECONNRESET|ETIMEDOUT|503|502' "$SIGN_LOG"; then
+    try_reuse_or_skip "AMO temporary/Forbidden (exit ${SIGN_RC})"
+  fi
+  echo "web-ext sign failed (exit ${SIGN_RC}); attempting release reuse then soft-skip" >&2
+  try_reuse_or_skip "web-ext exit ${SIGN_RC}"
 fi
 
 SIGNED="$(ls -t "$ART"/*.xpi 2>/dev/null | head -1 || true)"
