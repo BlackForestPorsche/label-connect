@@ -2,6 +2,7 @@
 /**
  * Black Forest Desk background:
  * - AllData Create RO → POST local Labels /api/print-ro
+ * - AllData Print Repair Order PDF → capture WorkFile.ashx → Send to tablet (Tools Sign)
  * - AllData RO change → fire-and-forget POST Tools :8788/v1/follow (never blocks labels)
  * - SSF → On the Lot last names (widget lot API, never book-today)
  * - Soft auto-update check against label-connect extension/version.json
@@ -10,6 +11,7 @@
 (function () {
   const runtime = typeof browser !== "undefined" ? browser : chrome;
   const DEFAULT_BASE = "http://127.0.0.1:8080";
+  const DEFAULT_SHOP = "https://shop.blackforestautomotive.com";
   const VERSION_URL =
     "https://raw.githubusercontent.com/BlackForestPorsche/label-connect/main/extension/version.json";
   const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
@@ -23,6 +25,10 @@
   /** Create RO listener. The sender key stays in storage.local as dwightCreateRoToken. */
   const DWIGHT_CREATE_RO_URL =
     "https://api2.cursor.sh/automations/webhook/86cb173d-755d-52ef-a156-610001400116";
+  /** In-memory PDF captures keyed by captureId — PTEMP.PDF is short-lived. */
+  const pdfCaptures = new Map();
+  const PDF_CAPTURE_TTL_MS = 10 * 60 * 1000;
+  let lastRoFields = { roNumber: "", lastName: "", model: "", year: "" };
 
   // Chromium MV3 service worker: pull shared helpers.
   if (typeof importScripts === "function") {
@@ -31,6 +37,22 @@
     } catch {
       // Firefox loads scripts via manifest background.scripts instead.
     }
+  }
+
+  try {
+    void runtime.storage.local.get(["deskLastRoFields"]).then((stored) => {
+      const fields = stored && stored.deskLastRoFields;
+      if (fields && typeof fields === "object") {
+        lastRoFields = {
+          roNumber: String(fields.roNumber || "").trim(),
+          lastName: String(fields.lastName || "").trim(),
+          model: String(fields.model || "").trim(),
+          year: String(fields.year || "").trim(),
+        };
+      }
+    });
+  } catch {
+    // storage optional at boot
   }
 
   async function labelsBaseUrl() {
@@ -703,17 +725,211 @@
     return typeof url === "string" && SHOP_HOST_RE.test(url);
   }
 
+  function rememberRoFields(fields) {
+    const src = fields && typeof fields === "object" ? fields : {};
+    const next = {
+      roNumber: String(src.roNumber || src.ro || lastRoFields.roNumber || "").trim(),
+      lastName: String(src.lastName || src.customer || lastRoFields.lastName || "").trim(),
+      model: String(src.model || src.car || lastRoFields.model || "").trim(),
+      year: String(src.year || lastRoFields.year || "").trim(),
+    };
+    lastRoFields = next;
+    try {
+      void runtime.storage.local.set({ deskLastRoFields: next });
+    } catch {
+      // optional
+    }
+  }
+
+  function bytesToBase64(bytes) {
+    const chunk = 0x8000;
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function prunePdfCaptures() {
+    const now = Date.now();
+    for (const [id, entry] of pdfCaptures) {
+      if (!entry || now - entry.at > PDF_CAPTURE_TTL_MS) pdfCaptures.delete(id);
+    }
+    while (pdfCaptures.size > 8) {
+      const first = pdfCaptures.keys().next().value;
+      pdfCaptures.delete(first);
+    }
+  }
+
+  async function shopBaseUrl() {
+    try {
+      const stored = await runtime.storage.local.get(["shopBaseUrl"]);
+      const value = stored && stored.shopBaseUrl;
+      if (typeof value === "string" && /^https:\/\/shop\.blackforestautomotive\.com\/?$/i.test(value.trim())) {
+        return value.trim().replace(/\/$/, "");
+      }
+    } catch {
+      // ignore
+    }
+    return (globalThis.AllDataRoLabels && globalThis.AllDataRoLabels.DEFAULT_SHOP_BASE) || DEFAULT_SHOP;
+  }
+
+  async function resolveShopBearer() {
+    const api = globalThis.AllDataRoLabels;
+    if (api?.ensureWidgetToken) {
+      try {
+        const auth = await api.ensureWidgetToken();
+        if (auth && auth.token) return auth.token;
+      } catch {
+        // fall through
+      }
+    }
+    try {
+      const stored = await runtime.storage.local.get(["shopWidgetToken", "shopWidgetTokenExpiresAt"]);
+      const token = stored && stored.shopWidgetToken;
+      const expiresAt = Number(stored && stored.shopWidgetTokenExpiresAt) || 0;
+      if (typeof token === "string" && token.trim() && (!expiresAt || expiresAt > Date.now() + 30_000)) {
+        return token.trim();
+      }
+    } catch {
+      // ignore
+    }
+    return "";
+  }
+
+  /**
+   * Immediately re-fetch WorkFile.ashx while AllData cookies are warm.
+   * Do not rely on the ephemeral rnd minutes later.
+   */
+  async function captureRoPdf(message, sender) {
+    prunePdfCaptures();
+    const url = String(message?.url || "").trim();
+    if (!url || !/WorkFile\.ashx/i.test(url) || !/[?&]name=[^&]*\.PDF/i.test(url)) {
+      return { ok: false, error: "Not an AllData repair-order PDF." };
+    }
+    rememberRoFields(message?.fields);
+    let response;
+    try {
+      response = await fetch(url, { method: "GET", credentials: "include", cache: "no-store" });
+    } catch {
+      return { ok: false, error: "Could not fetch the RO PDF (AllData session?)." };
+    }
+    if (!response.ok) {
+      return { ok: false, error: `AllData PDF returned ${response.status}.` };
+    }
+    const type = String(response.headers.get("content-type") || "").toLowerCase();
+    const buffer = await response.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    const isPdf =
+      type.includes("pdf") ||
+      (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46);
+    if (!isPdf) {
+      return { ok: false, error: "AllData response was not a PDF." };
+    }
+    const captureId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const fields = {
+      roNumber: lastRoFields.roNumber,
+      lastName: lastRoFields.lastName,
+      model: lastRoFields.model,
+      year: lastRoFields.year,
+    };
+    pdfCaptures.set(captureId, {
+      at: Date.now(),
+      url,
+      bytes,
+      fields,
+      tabId: sender?.tab?.id,
+    });
+    return {
+      ok: true,
+      offer: true,
+      captureId,
+      roNumber: fields.roNumber,
+      bytes: bytes.byteLength,
+    };
+  }
+
+  async function sendRoPdfToTablet(captureId) {
+    prunePdfCaptures();
+    const entry = pdfCaptures.get(String(captureId || ""));
+    if (!entry || !entry.bytes) {
+      return { ok: false, error: "PDF expired — print the Repair Order again, then Send to tablet." };
+    }
+    const token = await resolveShopBearer();
+    if (!token) {
+      return { ok: false, error: "Desk is logged out of the shop. Unlock Tools or the shop site, then try again." };
+    }
+    const base = await shopBaseUrl();
+    const body = {
+      roNumber: entry.fields.roNumber || "",
+      lastName: entry.fields.lastName || "",
+      model: entry.fields.model || "",
+      year: entry.fields.year || "",
+      pdfBase64: bytesToBase64(entry.bytes),
+      source: "desk",
+    };
+    let response;
+    try {
+      response = await fetch(`${base}/api/ro-sign/queue`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      return { ok: false, error: "Could not reach the shop Sign queue." };
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      const code = data && data.error;
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: "Shop sign-in expired. Unlock Tools or the shop site, then Send again." };
+      }
+      return { ok: false, error: code || `Shop returned ${response.status}.` };
+    }
+    pdfCaptures.delete(String(captureId));
+    const ro = entry.fields.roNumber || "";
+    return {
+      ok: true,
+      jobId: data?.job?.id || "",
+      message: ro ? `Sent RO ${ro} to the Sign queue` : "Sent to the Sign queue",
+      signPath: data?.job?.signPath || "/sign",
+    };
+  }
+
   runtime.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!message || typeof message !== "object") return false;
     if (message.type === "print-ro") {
       printRo(message.payload).then(sendResponse);
       return true;
     }
+    if (message.type === "ro-pdf-seen") {
+      captureRoPdf(message, sender).then(sendResponse);
+      return true;
+    }
+    if (message.type === "ro-pdf-send") {
+      sendRoPdfToTablet(message.captureId).then(sendResponse);
+      return true;
+    }
+    if (message.type === "ro-pdf-dismiss") {
+      pdfCaptures.delete(String(message.captureId || ""));
+      sendResponse({ ok: true });
+      return false;
+    }
     if (message.type === "dwight-nudge" || message.type === "dwight-create-ro") {
+      if (message.fields) rememberRoFields(message.fields);
       nudgeDwight(message).then(sendResponse);
       return true;
     }
     if (message.type === "follow-ro") {
+      if (message.fields) rememberRoFields(message.fields);
       // Fire-and-forget for the page; still answer so tests can await.
       nudgeFollow(message).then(sendResponse);
       return true;
