@@ -1,6 +1,6 @@
 {
-  "version": "0.1.62",
-  "message": "Desk 0.1.62: stop Firefox shop home bounce \u2014 page-jar from-gate before home handoff; leaveUnlock no longer reloads Parts every heal; BRIDGE_SYNC will not yank signed-in home.",
+  "version": "0.1.63",
+  "message": "Desk 0.1.63: after Print Repair Order, capture WorkFile.ashx PTEMP.PDF and offer Send to tablet (Tools Sign queue). Create R/O LabelWriter path unchanged.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

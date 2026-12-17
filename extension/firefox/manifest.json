@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Black Forest Desk",
-  "version": "0.1.62",
-  "description": "Prints a label when you create a repair order in AllData, keeps the shop site and Tools signed in together, and fills the SSF order reference from On the Lot.",
+  "version": "0.1.63",
+  "description": "Prints a label when you create a repair order in AllData, sends repair-order PDFs to the tablet Sign queue, keeps the shop site and Tools signed in together, and fills the SSF order reference from On the Lot.",
   "browser_specific_settings": {
     "gecko": {
       "id": "black-forest-desk@blackforestautomotive.com",
@@ -72,7 +72,8 @@
         "config.js",
         "scrape.js",
         "toast.js",
-        "content.js"
+        "content.js",
+        "content-ro-pdf.js"
       ],
       "run_at": "document_idle"
     },
