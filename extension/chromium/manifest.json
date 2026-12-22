@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Black Forest Desk",
-  "version": "0.1.63",
+  "version": "0.1.64",
   "description": "Prints a label when you create a repair order in AllData, sends repair-order PDFs to the tablet Sign queue, keeps the shop site and Tools signed in together, and fills the SSF order reference from On the Lot.",
   "permissions": [
     "storage",
@@ -10,7 +10,8 @@
     "tabs",
     "scripting",
     "idle",
-    "downloads"
+    "downloads",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://manageonline.alldata.com/*",

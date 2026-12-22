@@ -501,6 +501,57 @@
     return api.DEFAULT_TOOLS_BRIDGE_BASE || DEFAULT_TOOLS_BRIDGE;
   }
 
+  const BRIDGE_SECRET_HEADER = "X-Blackforest-Bridge-Secret";
+  const BRIDGE_SECRET_STORE = "deskBridgeSecret";
+  const NATIVE_HOST = "com.blackforestautomotive.desk_bridge";
+  let cachedBridgeSecret = "";
+
+  async function readNativeBridgeSecret() {
+    const host = runtime && runtime.runtime;
+    if (!host || typeof host.sendNativeMessage !== "function") return "";
+    try {
+      const reply = await host.sendNativeMessage(NATIVE_HOST, { type: "getBridgeSecret" });
+      const secret = reply && reply.ok && typeof reply.secret === "string" ? reply.secret.trim() : "";
+      return secret.length >= 32 ? secret : "";
+    } catch {
+      return "";
+    }
+  }
+
+  /** Machine-local bridge secret. Never logged. */
+  async function bridgeSecret({ refresh = false } = {}) {
+    if (!refresh && cachedBridgeSecret) return cachedBridgeSecret;
+    if (!refresh) {
+      const stored = await storageGet([BRIDGE_SECRET_STORE]);
+      const cached = stored[BRIDGE_SECRET_STORE];
+      if (typeof cached === "string" && cached.trim().length >= 32) {
+        cachedBridgeSecret = cached.trim();
+        return cachedBridgeSecret;
+      }
+    }
+    const secret = await readNativeBridgeSecret();
+    cachedBridgeSecret = secret;
+    if (secret) await storageSet({ [BRIDGE_SECRET_STORE]: secret });
+    return secret;
+  }
+
+  async function bridgeAuthHeaders(extra = {}, opts = {}) {
+    const headers = { Accept: "application/json", ...extra };
+    const secret = await bridgeSecret(opts);
+    if (secret) headers[BRIDGE_SECRET_HEADER] = secret;
+    return headers;
+  }
+
+  async function fetchToolsBridge(url, init = {}) {
+    const headers = await bridgeAuthHeaders(init.headers || {});
+    let response = await fetch(url, { ...init, headers, cache: init.cache || "no-store" });
+    if (response && response.status === 401) {
+      const retryHeaders = await bridgeAuthHeaders(init.headers || {}, { refresh: true });
+      response = await fetch(url, { ...init, headers: retryHeaders, cache: init.cache || "no-store" });
+    }
+    return response;
+  }
+
   async function storeWidgetToken({ token, expiresAt, person, source, publishToTools = true } = {}) {
     const parsedExpiry = expiresAt ? Date.parse(expiresAt) : NaN;
     const ttlMs = Number.isFinite(parsedExpiry)
@@ -564,11 +615,10 @@
       }
       let response;
       try {
-        response = await fetch(`${base}/v1/widget-session`, {
+        response = await fetchToolsBridge(`${base}/v1/widget-session`, {
           method: "POST",
-          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json" },
           body,
-          cache: "no-store",
         });
       } catch {
         last = { ok: false, reason: "bridge_unreachable" };
@@ -592,10 +642,8 @@
     const base = await toolsBridgeBaseUrl();
     const tryOnce = async (method, path) => {
       try {
-        const response = await fetch(`${base}${path}`, {
+        const response = await fetchToolsBridge(`${base}${path}`, {
           method,
-          headers: { Accept: "application/json" },
-          cache: "no-store",
         });
         if (response.status === 404 || response.status === 405) {
           return { ok: false, reason: "lock_unsupported", status: response.status };
@@ -1678,10 +1726,8 @@
     const base = await toolsBridgeBaseUrl();
     let response;
     try {
-      response = await fetch(`${base}/v1/widget-session`, {
+      response = await fetchToolsBridge(`${base}/v1/widget-session`, {
         method: "GET",
-        headers: { Accept: "application/json" },
-        cache: "no-store",
       });
     } catch {
       return {
@@ -1958,10 +2004,8 @@
     const base = await toolsBridgeBaseUrl();
     let response;
     try {
-      response = await fetch(`${base}/v1/person-settings`, {
+      response = await fetchToolsBridge(`${base}/v1/person-settings`, {
         method: "GET",
-        headers: { Accept: "application/json" },
-        cache: "no-store",
       });
     } catch {
       return null;
@@ -1987,11 +2031,10 @@
     const base = await toolsBridgeBaseUrl();
     let response;
     try {
-      response = await fetch(`${base}/v1/person-settings`, {
+      response = await fetchToolsBridge(`${base}/v1/person-settings`, {
         method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        cache: "no-store",
       });
     } catch {
       return { ok: false, reason: "network" };
@@ -2348,4 +2391,6 @@
   api.resolveLotLastNames = resolveLotLastNames;
   api.loadLotLastNames = loadLotLastNames;
   api.toolsBridgeBaseUrl = toolsBridgeBaseUrl;
+  api.bridgeAuthHeaders = bridgeAuthHeaders;
+  api.fetchToolsBridge = fetchToolsBridge;
 })(globalThis);
