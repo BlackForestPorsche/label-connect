@@ -228,8 +228,9 @@ test("shop origin may read status and dry-run only", () => {
   assert.equal(corsAllowed(shop, "PUT", "/api/labels", q()), false);
   assert.equal(corsAllowed("https://evil.example", "GET", "/api/printer", q()), false);
   assert.equal(corsAllowed(shop, "GET", "/v1/widget-session", q()), false);
-  const chrome = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+  const chrome = "chrome-extension://dghgdpkokecjeffbkghjahhhipdhlnkk";
   assert.equal(corsAllowed(chrome, "POST", "/api/print-ro", q()), true);
+  assert.equal(corsAllowed("chrome-extension://abcdefghijklmnopabcdefghijklmnop", "POST", "/api/print-ro", q()), false);
 });
 
 const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "1"], { encoding: "utf8" });
