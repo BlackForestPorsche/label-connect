@@ -10,7 +10,7 @@ export const DESK_ADDON_ID = "black-forest-desk@blackforestautomotive.com";
 export const DESK_UPDATES_JSON_URL =
   "https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/updates.json";
 
-/** True when the HTTP client is loopback (Labels binds 0.0.0.0). */
+/** True when the HTTP client is loopback. */
 export function isLocalClient(req) {
   const remote = String(req?.socket?.remoteAddress || "")
     .replace(/^::ffff:/i, "")
