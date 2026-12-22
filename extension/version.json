@@ -1,6 +1,6 @@
 {
-  "version": "0.1.63",
-  "message": "Desk 0.1.63: after Print Repair Order, capture WorkFile.ashx PTEMP.PDF and offer Send to tablet (Tools Sign queue). Create R/O LabelWriter path unchanged.",
+  "version": "0.1.64",
+  "message": "Desk 0.1.64: Tools bridge calls send the machine-local bridge secret. Create R/O LabelWriter path unchanged.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

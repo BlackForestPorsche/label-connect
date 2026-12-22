@@ -299,12 +299,17 @@
         }, FOLLOW_TIMEOUT_MS);
       let response;
       try {
-        response = await fetch(`${base}/v1/follow`, {
+        const labels = globalThis.AllDataRoLabels;
+        const followInit = {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
           signal: controller ? controller.signal : undefined,
-        });
+        };
+        response =
+          labels && typeof labels.fetchToolsBridge === "function"
+            ? await labels.fetchToolsBridge(`${base}/v1/follow`, followInit)
+            : await fetch(`${base}/v1/follow`, followInit);
       } catch {
         return { ok: false, skipped: "bridge_unreachable" };
       } finally {
