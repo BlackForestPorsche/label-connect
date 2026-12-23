@@ -67,15 +67,25 @@ export function makeWorld(options = {}) {
           sessionId: world.tools.hasSession ? world.tools.sessionId : "",
           locked: world.tools.expired ? false : !world.tools.hasSession,
           sessionExpired: Boolean(world.tools.expired),
+          unlockedAt: world.tools.unlockedAt,
         });
       }
       if (u.pathname === "/v1/widget-session" && method === "GET") {
+        const { hasSession, token, person } = world.tools;
+        if (world.importGate) {
+          await world.importGate;
+          // The answer Tools had already given when the wait began.
+          return hasSession
+            ? json(200, { token, expiresAt: new Date(now + 3_600_000).toISOString(), person })
+            : json(404, { ok: false, error: "no_session" });
+        }
         return world.tools.hasSession
           ? json(200, { token: world.tools.token, expiresAt: new Date(now + 3_600_000).toISOString(), person: world.tools.person })
           : json(404, { ok: false, error: "no_session" });
       }
       if (u.pathname === "/v1/widget-session" && method === "POST") {
         const body = JSON.parse(init.body || "{}");
+        if (world.publishGate) await world.publishGate;
         const id = `id-${body.token}`;
         if (world.tools.revoked.has(id)) return json(409, { ok: false, error: "locked" });
         if (!world.dropPublish) {
@@ -110,6 +120,7 @@ export function makeWorld(options = {}) {
         world.handoffs += 1;
         const auth = String((init.headers && (init.headers.Authorization || init.headers.authorization)) || "");
         if (!auth.includes("Bearer ")) return json(401, { error: "unauthorized" });
+        if (world.handoffGate) await world.handoffGate;
         return json(200, {
           url: "https://shop.blackforestautomotive.com/api/widget/session/handoff/ticket-ticket-ticket-ticket-ticket",
         });
@@ -131,6 +142,14 @@ export function makeWorld(options = {}) {
           });
         }
         return json(401, { error: "unauthorized" });
+      }
+      if (u.pathname === "/api/widget/logout" && method === "POST") {
+        world.logouts = [...(world.logouts || []), String(init.headers.Authorization)];
+        return json(200, { ok: true });
+      }
+      if (u.pathname === "/api/widget/views/lot") {
+        if (world.lotGate) await world.lotGate;
+        return json(200, { items: [{ label: "Whatcott" }, { label: "Baker" }] });
       }
     }
     return json(404, {});
@@ -352,6 +371,7 @@ export function makeWorld(options = {}) {
     settle,
     run,
     advance,
+    now: () => now,
     gate,
     toolsUnlock: () => {
       world.tools.n += 1;

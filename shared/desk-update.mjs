@@ -3,25 +3,19 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-
-const LOCAL_HOSTS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"]);
+import { isLoopbackHostHeader } from "./bind.mjs";
 
 export const DESK_ADDON_ID = "black-forest-desk@blackforestautomotive.com";
 export const DESK_UPDATES_JSON_URL =
   "https://github.com/BlackForestPorsche/label-connect/releases/download/desk-extension/updates.json";
 
-/** True when the HTTP client is loopback. */
+/** True when the HTTP client is loopback and asked for a loopback name. */
 export function isLocalClient(req) {
   const remote = String(req?.socket?.remoteAddress || "")
     .replace(/^::ffff:/i, "")
     .toLowerCase();
-  if (remote === "127.0.0.1" || remote === "::1" || remote === "localhost") return true;
-  // Unix-domain / missing remote (tests) — treat as local only when Host is loopback.
-  const hostHeader = String(req?.headers?.host || "")
-    .split(":")[0]
-    .toLowerCase();
-  if (!remote && LOCAL_HOSTS.has(hostHeader)) return true;
-  return LOCAL_HOSTS.has(remote) && (LOCAL_HOSTS.has(hostHeader) || !hostHeader);
+  if (remote !== "127.0.0.1" && remote !== "::1") return false;
+  return isLoopbackHostHeader(req?.headers?.host);
 }
 
 async function pathExists(filePath) {

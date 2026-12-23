@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { corsAllowed, isDeskExtensionOrigin, writeOriginAllowed } from "../shared/cors.mjs";
-import { DESK_CHROME_WEBSTORE_ID } from "../shared/desk-origins.mjs";
+import { cachedDeskOriginCheck, DESK_CHROME_WEBSTORE_ID, deskExtensionOrigins } from "../shared/desk-origins.mjs";
 
 const q = (s = "") => new URLSearchParams(s);
 const DESK = `chrome-extension://${DESK_CHROME_WEBSTORE_ID}`;
@@ -56,4 +59,56 @@ test("print and other writes refuse a missing Origin", () => {
   assert.equal(writeOriginAllowed("http://127.0.0.1:8080", "PUT", "/api/labels", q()), true);
   assert.equal(writeOriginAllowed("https://shop.blackforestautomotive.com", "POST", "/api/print-ro", q("dryRun=1")), true);
   assert.equal(writeOriginAllowed("https://shop.blackforestautomotive.com", "POST", "/api/print", q()), false);
+});
+
+test("the installed Desk list is cached, with one early re-read per second for an unknown extension", () => {
+  let reads = 0;
+  let clock = 0;
+  let installed = new Set([DESK]);
+  const check = cachedDeskOriginCheck({
+    read: () => {
+      reads += 1;
+      return installed;
+    },
+    now: () => clock,
+  });
+  for (const origin of ["", "https://evil.example", "http://127.0.0.1:8080"]) assert.equal(check(origin), false);
+  assert.equal(reads, 0, "only extension origins read the profiles");
+
+  for (let i = 0; i < 50; i += 1) assert.equal(check(DESK), true);
+  for (let i = 0; i < 50; i += 1) assert.equal(check(OTHER_CHROME), false);
+  assert.equal(reads, 1);
+
+  installed = new Set([DESK, FIREFOX]);
+  assert.equal(check(FIREFOX), false);
+  clock = 1_000;
+  assert.equal(check(FIREFOX), true, "a Desk installed a moment ago works");
+  for (let i = 0; i < 50; i += 1) check(OTHER_FIREFOX);
+  assert.equal(reads, 2);
+
+  clock = 11_000;
+  installed = new Set();
+  assert.equal(check(DESK), false, "a removed Desk drops out when the list is re-read");
+  assert.equal(reads, 3);
+});
+
+test("Desk is still trusted by its name until every desk uses a standard folder", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "bf-desk-id-"));
+  const env = { LOCALAPPDATA: home, APPDATA: home, XDG_CONFIG_HOME: home };
+  const win = process.platform === "win32";
+  const profile = path.join(home, ...(win ? ["Google", "Chrome", "User Data"] : ["google-chrome"]), "Default");
+  const id = OTHER_CHROME.slice("chrome-extension://".length);
+  const known = (folder, name) => {
+    fs.mkdirSync(profile, { recursive: true });
+    const settings = { [id]: { path: folder, manifest: { name } } };
+    fs.writeFileSync(path.join(profile, "Preferences"), JSON.stringify({ extensions: { settings } }));
+    return deskExtensionOrigins(env, process.platform, home).has(OTHER_CHROME);
+  };
+  try {
+    assert.equal(known(path.join(home, "Downloads", "Desk"), "Black Forest Desk"), true);
+    assert.equal(known(path.join(home, "Downloads", "Desk"), "Other Extension"), false);
+    assert.equal(known(path.join(home, "label-connect", "extension", "chromium"), "Other Extension"), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
