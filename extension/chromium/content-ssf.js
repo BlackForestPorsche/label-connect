@@ -77,9 +77,12 @@
     }
     document.getElementById(ROOT_ID)?.remove();
 
+    // Closed shadow root: the vendor page's scripts must not read the customer list.
+    // Only the name a person picks goes into the page, in the order field.
     const root = document.createElement("div");
     root.id = ROOT_ID;
-    Object.assign(root.style, {
+    const box = document.createElement("div");
+    Object.assign(box.style, {
       display: "flex",
       flexDirection: "column",
       gap: "4px",
@@ -128,7 +131,8 @@
     hint.style.fontSize = "12px";
 
     row.append(select, refresh);
-    root.append(label, row, hint);
+    box.append(label, row, hint);
+    root.attachShadow({ mode: "closed" }).append(box);
 
     // Insert after the field or its form-group.
     const host = field.closest(".form-group, .field, [class*='Form'], td, li") || field.parentElement;
@@ -138,7 +142,8 @@
       field.insertAdjacentElement("afterend", root);
     }
 
-    select.addEventListener("change", () => {
+    select.addEventListener("change", (event) => {
+      if (event.isTrusted !== true) return;
       const value = select.value;
       if (!value) return;
       field.value = value;
@@ -147,7 +152,8 @@
       if (api.showToast) api.showToast(`Order reference set to ${value}`, "ok");
     });
 
-    refresh.addEventListener("click", () => {
+    refresh.addEventListener("click", (event) => {
+      if (event.isTrusted !== true) return;
       void populate(select, hint, refresh, true);
     });
 
@@ -161,6 +167,38 @@
   /** The list is waiting on a login. Only then does a new Desk session reload it. */
   let waitingForLogin = false;
   let lastAutoLoadAt = 0;
+  let autoLoadTimer = 0;
+  /** Loads up to this one started before Desk was locked: their names must not be shown. */
+  let lockedSerial = 0;
+  const LOGGED_OUT_TEXT =
+    "Desk is logged out. Unlock Tools or the shop site and the names load by themselves.";
+
+  function showNames(select, names) {
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = names.length ? "Select last name…" : "No names to pick";
+    select.append(placeholder);
+    for (const name of names) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      select.append(opt);
+    }
+    select.disabled = !names.length;
+  }
+
+  /** Desk was locked: take the names off the screen at once. */
+  function clearNames() {
+    lockedSerial = loadSerial;
+    clearTimeout(autoLoadTimer);
+    waitingForLogin = true;
+    if (!mounted) return;
+    showNames(mounted.select, []);
+    mounted.refresh.disabled = false;
+    mounted.hint.style.color = "#7a1f1f";
+    mounted.hint.textContent = LOGGED_OUT_TEXT;
+  }
 
   async function populate(select, hint, refresh, forceRefresh) {
     const serial = ++loadSerial;
@@ -189,21 +227,12 @@
     }
     // A newer load (Refresh, or Desk just logged in) owns the list now.
     if (serial !== loadSerial) return;
+    // Desk was locked while this load ran. Only the reason it is logged out may still show.
+    if (serial <= lockedSerial && !result.needsAuth) return;
 
     const names = result.needsAuth ? [] : Array.isArray(result.names) ? result.names : [];
-    select.replaceChildren();
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = names.length ? "Select last name…" : "No names to pick";
-    select.append(placeholder);
-    for (const name of names) {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      select.append(opt);
-    }
+    showNames(select, names);
     if (keep && names.includes(keep)) select.value = keep;
-    select.disabled = !names.length;
     refresh.disabled = false;
 
     const problem = (text) => {
@@ -216,10 +245,7 @@
     }
     if (result.needsAuth) {
       waitingForLogin = true;
-      problem(
-        result.message ||
-          "Desk is logged out. Unlock Tools or the shop site and the names load by themselves.",
-      );
+      problem(result.message || LOGGED_OUT_TEXT);
       return;
     }
     if (result.error && !names.length) {
@@ -242,12 +268,23 @@
     const runtime = typeof browser !== "undefined" ? browser : chrome;
     runtime.storage?.onChanged?.addListener?.((changes, area) => {
       if (area && area !== "local") return;
-      if (!changes.shopWidgetToken || !changes.shopWidgetToken.newValue) return;
-      if (!mounted || !waitingForLogin || !document.getElementById(ROOT_ID)) return;
-      // Once per login, never a loop: a session the shop then rejects is not retried here.
-      if (Date.now() - lastAutoLoadAt < 5000) return;
-      lastAutoLoadAt = Date.now();
-      void populate(mounted.select, mounted.hint, mounted.refresh, false);
+      if (!changes.shopWidgetToken) return;
+      if (!changes.shopWidgetToken.newValue) {
+        clearNames();
+        return;
+      }
+      if (!waitingForLogin) return;
+      const load = () => {
+        if (!mounted || !waitingForLogin || !document.getElementById(ROOT_ID)) return;
+        lastAutoLoadAt = Date.now();
+        void populate(mounted.select, mounted.hint, mounted.refresh, false);
+      };
+      // Once per login, never a fast loop when the shop rejects the session. A lock and
+      // unlock within that time still loads the names, a little later.
+      const wait = lastAutoLoadAt + 5000 - Date.now();
+      clearTimeout(autoLoadTimer);
+      if (wait > 0) autoLoadTimer = setTimeout(load, wait);
+      else load();
     });
   } catch {
     // storage events unavailable; Refresh still works
