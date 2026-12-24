@@ -72,7 +72,12 @@ function loadBackground({ token = "", webhookThrows = false, webhookStatus = 200
       return { ok: false, status: 404, json: async () => ({}) };
     },
   };
-  if (labelsTarget) sandbox.AllDataRoLabels = { labelsTarget };
+  if (labelsTarget) {
+    sandbox.AllDataRoLabels = {
+      labelsTarget,
+      signLabelsWrite: async () => ({ "X-Blackforest-Labels-Auth": "v1 test" }),
+    };
+  }
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(backgroundSrc, sandbox);

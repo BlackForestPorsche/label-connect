@@ -17,7 +17,7 @@ function bridgeSecretFile() {
   return path.join(toolsDataDir(), "desk-bridge-secret");
 }
 
-function readBridgeSecret(file = bridgeSecretFile()) {
+export function readBridgeSecret(file = bridgeSecretFile()) {
   try {
     const secret = readFileSync(file, "utf8").trim();
     return secret.length >= 32 ? secret : "";

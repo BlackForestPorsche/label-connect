@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { labelsHost } from "../shared/bind.mjs";
 import { labelsProof } from "../shared/bridge-secret.mjs";
+import { labelsWriteHeader } from "./helpers/proof.mjs";
 import { corsAllowed } from "../shared/cors.mjs";
 import { sharedProbe } from "../shared/probe.mjs";
 
@@ -50,8 +51,14 @@ function request(port, { method = "GET", path: reqPath = "/", headers = {}, body
   });
 }
 
+const TEST_SECRET = "0123456789abcdef".repeat(4);
+
 async function withLabels(run) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bf-labels-bind-"));
+  const dataHome = fs.mkdtempSync(path.join(os.tmpdir(), "bf-labels-secret-"));
+  const secretDir = path.join(dataHome, "blackforest-tools");
+  fs.mkdirSync(secretDir, { recursive: true });
+  fs.writeFileSync(path.join(secretDir, "desk-bridge-secret"), `${TEST_SECRET}\n`, { mode: 0o600 });
   const child = spawn(process.execPath, [SERVER], {
     cwd: root,
     env: {
@@ -59,6 +66,7 @@ async function withLabels(run) {
       PORT: "0",
       LABELS_HOST: "0.0.0.0",
       LABELS_DATA_DIR: dataDir,
+      XDG_DATA_HOME: dataHome,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -87,10 +95,11 @@ async function withLabels(run) {
     });
   });
   try {
-    await run(port, stdout);
+    await run(port, stdout, dataDir);
   } finally {
     child.kill("SIGTERM");
     fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(dataHome, { recursive: true, force: true });
   }
 }
 
@@ -104,7 +113,7 @@ test("Labels binds loopback even when LABELS_HOST asks for every interface", () 
 });
 
 test("Labels print and save refuse no Origin, and Create RO dry-run stays available to installed Desk", async () => {
-  await withLabels(async (port, stdout) => {
+  await withLabels(async (port, stdout, dataDir) => {
     assert.match(stdout, /Labels listening on 127\.0\.0\.1:\d+/);
     assert.doesNotMatch(stdout, /0\.0\.0\.0/);
 
@@ -154,11 +163,28 @@ test("Labels print and save refuse no Origin, and Create RO dry-run stays availa
     });
     assert.equal(shopSave.status, 403);
 
-    const deskDry = await request(port, {
+    const deskBody = { lastName: "Test", model: "911" };
+    const deskBare = await request(port, {
       method: "POST",
       path: "/api/print-ro?dryRun=1",
       headers: { origin: DESK },
-      body: { lastName: "Test", model: "911" },
+      body: deskBody,
+    });
+    assert.equal(deskBare.status, 401);
+
+    const deskDry = await request(port, {
+      method: "POST",
+      path: "/api/print-ro?dryRun=1",
+      headers: {
+        origin: DESK,
+        "x-blackforest-labels-auth": labelsWriteHeader(TEST_SECRET, {
+          address: `127.0.0.1:${port}`,
+          method: "POST",
+          target: "/api/print-ro?dryRun=1",
+          body: JSON.stringify(deskBody),
+        }),
+      },
+      body: deskBody,
     });
     assert.equal(deskDry.status, 200);
     assert.equal(deskDry.body.ok, true);
@@ -175,10 +201,22 @@ test("Labels print and save refuse no Origin, and Create RO dry-run stays availa
     assert.equal(shopDry.body.dryRun, true);
     assert.equal(shopDry.body.printed, false);
 
-    const editorSave = await request(port, {
+    const editorBare = await request(port, {
       method: "PUT",
       path: "/api/labels",
       headers: { origin: `http://127.0.0.1:${port}` },
+      body: { docs: [], activeId: "" },
+    });
+    assert.equal(editorBare.status, 401);
+
+    const launch = fs.readFileSync(path.join(dataDir, "page-launch"), "utf8").trim();
+    const launched = await request(port, { path: `/?launch=${launch}` });
+    assert.equal(launched.status, 302);
+    const cookie = String(launched.headers["set-cookie"] || "").split(";")[0];
+    const editorSave = await request(port, {
+      method: "PUT",
+      path: "/api/labels",
+      headers: { origin: `http://127.0.0.1:${port}`, cookie },
       body: { docs: [], activeId: "" },
     });
     assert.equal(editorSave.status, 200);

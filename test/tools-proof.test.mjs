@@ -129,27 +129,15 @@ test("a new secret is picked up, and Tools is not asked for it all the time", as
   assert.equal(stranger.nativeAsks, 2);
 });
 
-test("an older Tools still works until proof is required", async () => {
+test("an older Tools that cannot prove itself gets nothing", async () => {
   const tools = fakeTools({ old: true });
   const desk = loadDesk(tools);
-  await desk.api.fetchToolsBridge("http://127.0.0.1:8788/health");
-  await desk.api.fetchToolsBridge(SESSION_URL, publish);
-  const [, health, session] = tools.calls;
-  assert.equal(health.headers.get("x-blackforest-bridge-secret"), null);
-  assert.equal(session.headers.get("x-blackforest-bridge-secret"), SECRET);
-  assert.deepEqual(tools.paths(), ["/v1/hello", "/health", "/v1/widget-session"]);
-  tools.old = false;
-  desk.clock += 30_000;
-  await desk.api.fetchToolsBridge(SESSION_URL);
-  assert.deepEqual(tools.paths(), ["/v1/hello", "/v1/widget-session"], "Tools was updated");
+  await assert.rejects(desk.api.fetchToolsBridge(SESSION_URL, publish), /did not prove itself/);
+  assert.deepEqual(tools.paths(), ["/v1/hello"]);
+  assert.equal(tools.calls.length, 0);
 
-  const strict = loadDesk(fakeTools({ old: true }));
-  strict.api.REQUIRE_LOCAL_PROOF = true;
-  await assert.rejects(strict.api.fetchToolsBridge(SESSION_URL, publish), /did not prove itself/);
-  const noSecret = loadDesk(tools, { secret: "" });
-  noSecret.api.REQUIRE_LOCAL_PROOF = true;
+  const noSecret = loadDesk(fakeTools({ old: true }), { secret: "" });
   await assert.rejects(noSecret.api.fetchToolsBridge(SESSION_URL, publish), /did not prove itself/);
-  assert.deepEqual(tools.paths(), []);
 });
 
 test("a customer's label only goes to a Labels that proves itself", async () => {
@@ -162,15 +150,15 @@ test("a customer's label only goes to a Labels that proves itself", async () => 
       return Response.json(status === 200 ? { ok: true, proof } : {}, { status });
     },
   });
-  const target = (server, required = false, opts) => {
+  const target = (server, opts) => {
     const { api } = loadDesk(server, opts);
-    api.REQUIRE_LOCAL_PROOF = required;
     return api.labelsTarget("http://localhost:8080");
   };
-  assert.deepEqual({ ...(await target(labels(SECRET), true)) }, { base: "http://127.0.0.1:8080" });
+  const ours = await target(labels(SECRET));
+  assert.equal(ours.base, "http://127.0.0.1:8080");
+  assert.equal(ours.secret, SECRET);
   assert.match((await target(labels("f".repeat(64)))).error, /Another program/);
   assert.match((await target(labels(SECRET, 200, "127.0.0.1:8081"))).error, /Another program/);
-  assert.equal((await target(labels(SECRET, 404))).base, "http://127.0.0.1:8080");
-  assert.match((await target(labels(SECRET, 404), true)).error, /too old/);
-  assert.match((await target(labels(SECRET), true, { secret: "" })).error, /could not check/);
+  assert.match((await target(labels(SECRET, 404))).error, /too old/);
+  assert.match((await target(labels(SECRET), { secret: "" })).error, /could not check/);
 });

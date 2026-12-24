@@ -7,7 +7,11 @@ on:
     paths:
       - "extension/**"
       - "test/**"
+      - "shared/**"
+      - "server.mjs"
+      - "public/**"
       - "scripts/gen-chromium-icons.mjs"
+      - "scripts/start-labels.sh"
       - "package.json"
       - ".github/workflows/desk-extension-tests.yml"
   workflow_dispatch:
