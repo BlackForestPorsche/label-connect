@@ -10,7 +10,6 @@ import path from "node:path";
 
 export const DESK_GECKO_ID = "black-forest-desk@blackforestautomotive.com";
 export const DESK_CHROME_WEBSTORE_ID = "dghgdpkokecjeffbkghjahhhipdhlnkk";
-const DESK_EXTENSION_NAME = "Black Forest Desk";
 
 export function chromeExtensionIdForPath(extensionPath, platform = process.platform) {
   const raw = String(extensionPath || "");
@@ -153,15 +152,9 @@ function chromiumDeskIdsFromProfile(profileDir, knownDirs) {
       if (info.state === 0) {
         continue;
       }
-      // Keep the name match until every Chrome/Edge desk is known to load Desk
-      // from a standard folder (decision D252). Folder and Web Store id still count.
-      const manifestName = info.manifest && info.manifest.name;
+      // Never by name: any extension can call itself Black Forest Desk.
       const extensionPath = info.path ? sameCase(String(info.path)) : "";
-      if (
-        id === DESK_CHROME_WEBSTORE_ID ||
-        manifestName === DESK_EXTENSION_NAME ||
-        (extensionPath && known.has(extensionPath))
-      ) {
+      if (id === DESK_CHROME_WEBSTORE_ID || (extensionPath && known.has(extensionPath))) {
         ids.push(id);
       }
     }

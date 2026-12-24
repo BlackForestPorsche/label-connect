@@ -92,7 +92,7 @@ test("the installed Desk list is cached, with one early re-read per second for a
   assert.equal(reads, 3);
 });
 
-test("Desk is still trusted by its name until every desk uses a standard folder", () => {
+test("Desk is trusted by the Web Store id or a standard folder, not by its name", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "bf-desk-id-"));
   const env = { LOCALAPPDATA: home, APPDATA: home, XDG_CONFIG_HOME: home };
   const win = process.platform === "win32";
@@ -105,7 +105,7 @@ test("Desk is still trusted by its name until every desk uses a standard folder"
     return deskExtensionOrigins(env, process.platform, home).has(OTHER_CHROME);
   };
   try {
-    assert.equal(known(path.join(home, "Downloads", "Desk"), "Black Forest Desk"), true);
+    assert.equal(known(path.join(home, "Downloads", "Desk"), "Black Forest Desk"), false);
     assert.equal(known(path.join(home, "Downloads", "Desk"), "Other Extension"), false);
     assert.equal(known(path.join(home, "label-connect", "extension", "chromium"), "Other Extension"), true);
   } finally {

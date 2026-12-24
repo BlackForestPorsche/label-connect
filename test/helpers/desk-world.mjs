@@ -1,7 +1,9 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { TEST_BRIDGE_SECRET, signedToolsResponse } from "./proof.mjs";
 
 const root = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
 export const GATE = "bf_shop_gate";
@@ -59,8 +61,22 @@ export function makeWorld(options = {}) {
     const u = new URL(url);
     if (u.hostname === "127.0.0.1") {
       if (world.bridgeDown) throw new TypeError("down");
+      const address = `${u.hostname}:${u.port || 80}`;
+      const instance = world.tools.instance || (world.tools.instance = "1".repeat(32));
+      if (u.pathname === "/v1/hello") {
+        const nonce = u.searchParams.get("nonce");
+        const proof = crypto
+          .createHmac("sha256", TEST_BRIDGE_SECRET)
+          .update(["bf-bridge-1", "hello", address, nonce, instance].join("\n"))
+          .digest("hex");
+        return json(200, { ok: true, v: 1, instance, proof });
+      }
+      const auth = String((init.headers && (init.headers["X-Blackforest-Bridge-Auth"] || init.headers["x-blackforest-bridge-auth"])) || "");
+      const nonce = auth.split(" ")[3] || "";
+      const signed = (status, body) =>
+        signedToolsResponse(TEST_BRIDGE_SECRET, { address, instance, nonce, status, body });
       if (u.pathname === "/health") {
-        return json(200, {
+        return signed(200, {
           ok: true,
           hasSession: world.tools.hasSession,
           person: world.tools.hasSession ? world.tools.person : "",
@@ -76,30 +92,32 @@ export function makeWorld(options = {}) {
           await world.importGate;
           // The answer Tools had already given when the wait began.
           return hasSession
-            ? json(200, { token, expiresAt: new Date(now + 3_600_000).toISOString(), person })
-            : json(404, { ok: false, error: "no_session" });
+            ? signed(200, { token, expiresAt: new Date(now + 3_600_000).toISOString(), person })
+            : signed(404, { ok: false, error: "no_session" });
         }
         return world.tools.hasSession
-          ? json(200, { token: world.tools.token, expiresAt: new Date(now + 3_600_000).toISOString(), person: world.tools.person })
-          : json(404, { ok: false, error: "no_session" });
+          ? signed(200, { token: world.tools.token, expiresAt: new Date(now + 3_600_000).toISOString(), person: world.tools.person })
+          : signed(404, { ok: false, error: "no_session" });
       }
       if (u.pathname === "/v1/widget-session" && method === "POST") {
         const body = JSON.parse(init.body || "{}");
         if (world.publishGate) await world.publishGate;
         const id = `id-${body.token}`;
-        if (world.tools.revoked.has(id)) return json(409, { ok: false, error: "locked" });
+        if (world.tools.revoked.has(id)) return signed(409, { ok: false, error: "locked" });
         if (!world.dropPublish) {
           world.tools.hasSession = true;
           world.tools.token = body.token;
           world.tools.sessionId = id;
+          world.tools.unlockedAt = now;
         }
-        return json(200, { ok: true });
+        return signed(200, { ok: true });
       }
       if ((u.pathname === "/v1/widget-session" && method === "DELETE") || u.pathname === "/v1/lock") {
         if (world.tools.sessionId) world.tools.revoked.add(world.tools.sessionId);
         world.tools.hasSession = false;
-        return json(200, { ok: true, locked: true });
+        return signed(200, { ok: true, locked: true });
       }
+      if (u.pathname.startsWith("/v1/")) return signed(200, { ok: true });
     }
     if (u.hostname === "shop.blackforestautomotive.com") {
       if (u.pathname === "/api/widget/session/exchange") {
@@ -287,7 +305,10 @@ export function makeWorld(options = {}) {
       },
     },
     browserAction: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
-    runtime: { getManifest: () => ({ version: "0.1.26" }) },
+    runtime: {
+      getManifest: () => ({ version: "0.1.26" }),
+      sendNativeMessage: async () => ({ ok: true, secret: TEST_BRIDGE_SECRET }),
+    },
   };
 
   const FakeDate = class extends Date {
@@ -309,6 +330,8 @@ export function makeWorld(options = {}) {
     setInterval: () => 0,
     clearInterval: () => {},
     fetch: fakeFetch,
+    crypto: crypto.webcrypto,
+    TextEncoder,
     OffscreenCanvas: class {
       getContext() {
         const ctx = {
@@ -378,6 +401,7 @@ export function makeWorld(options = {}) {
       world.tools.token = `tools-${world.tools.n}`;
       world.tools.sessionId = `id-${world.tools.token}`;
       world.tools.hasSession = true;
+      world.tools.unlockedAt = now;
     },
     toolsLock: () => {
       if (world.tools.sessionId) world.tools.revoked.add(world.tools.sessionId);
