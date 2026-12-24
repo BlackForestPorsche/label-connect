@@ -17,11 +17,19 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import {
+  beginToolsCall,
+  endToolsCall,
+  labelsProveReply,
+} from "../helpers/proof.mjs";
 
 export const SHOP_PORT = 18443;
 export const PROXY_PORT = 18444;
 export const TOOLS_PORT = 8788;
 export const LABELS_PORT = 8080;
+const TOOLS_INSTANCE = "1".repeat(32);
+const TOOLS_ADDRESS = `127.0.0.1:${TOOLS_PORT}`;
+const LABELS_ADDRESS = `127.0.0.1:${LABELS_PORT}`;
 export const SHOP_ORIGIN = "https://shop.blackforestautomotive.com";
 export const MOCK_HOSTS = [
   "shop.blackforestautomotive.com",
@@ -187,6 +195,7 @@ export async function createWorld() {
   }
 
   function toolsUnlock(person = "logan") {
+    tools.unlockedAt = Date.now();
     tools.session = {
       token: `tok-${tools.nextId}`,
       expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString(),
@@ -204,48 +213,59 @@ export async function createWorld() {
     const url = new URL(req.url, "http://x");
     // Tools not running on this PC.
     if (tools.down) return req.socket.destroy();
+    const raw = await readBody(req);
+    const nonce = await beginToolsCall(req, res, raw, { address: TOOLS_ADDRESS, instance: TOOLS_INSTANCE });
+    if (!nonce) return;
+    const reply = (status, payload) =>
+      endToolsCall(res, status, payload, nonce, { address: TOOLS_ADDRESS, instance: TOOLS_INSTANCE });
     tools.hits.push(`${req.method} ${url.pathname}`);
     if (tools.hits.length > 5000) tools.hits.splice(0, 2500);
     if (req.method === "GET" && url.pathname === "/health") {
-      return json(res, 200, {
+      return reply(200, {
         hasSession: Boolean(tools.session),
         sessionId: tools.session ? tools.session.sessionId : "",
         person: tools.session ? tools.session.person : "",
         locked: !tools.session,
+        unlockedAt: tools.unlockedAt || 0,
       });
     }
     if (url.pathname === "/v1/widget-session") {
       if (req.method === "GET") {
-        if (!tools.session) return json(res, 404, { error: "no_session" });
-        return json(res, 200, tools.session);
+        if (!tools.session) return reply(404, { error: "no_session" });
+        return reply(200, tools.session);
       }
       if (req.method === "POST") {
-        const body = JSON.parse((await readBody(req)) || "{}");
+        const body = JSON.parse(raw || "{}");
         tools.session = {
           token: body.token,
           expiresAt: body.expiresAt,
           person: body.person || "logan",
           sessionId: `sess-${tools.nextId++}`,
         };
-        return json(res, 200, { ok: true });
+        tools.unlockedAt = Date.now();
+        return reply(200, { ok: true });
       }
       if (req.method === "DELETE") {
         tools.session = null;
-        return json(res, 200, { ok: true });
+        return reply(200, { ok: true });
       }
     }
     if (req.method === "POST" && url.pathname === "/v1/lock") {
       tools.session = null;
-      return json(res, 200, { ok: true });
+      return reply(200, { ok: true });
     }
-    return json(res, 404, { error: "not_found" });
+    return reply(404, { error: "not_found" });
   });
 
   const labelsServer = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
+    if (labelsProveReply(req, res, { address: LABELS_ADDRESS })) return;
     if (req.method === "POST" && url.pathname === "/api/print-ro") {
       const body = JSON.parse((await readBody(req)) || "{}");
       if (labels.down) return req.socket.destroy();
+      if (!String(req.headers["x-blackforest-labels-auth"] || "").startsWith("v1 ")) {
+        return json(res, 401, { error: "labels_auth_required" });
+      }
       labels.prints.push(body);
       return json(res, labels.status, labels.response);
     }

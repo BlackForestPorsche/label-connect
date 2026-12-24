@@ -20,6 +20,7 @@ import test, { after, before } from "node:test";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createWorld, until, sleep, SHOP_ORIGIN, PROXY_PORT, MOCK_PIN } from "./world.mjs";
+import { TEST_BRIDGE_SECRET } from "../helpers/proof.mjs";
 import { findFirefox, findGeckodriver, startFirefox } from "./firefox-driver.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -79,6 +80,7 @@ before(async () => {
   world = await createWorld();
   ff = await startFirefox({ extension: EXT, proxyPort: PROXY_PORT });
   ctl = await ff.openExtensionPage("popup.html");
+  await ext(`await browser.storage.local.set({ deskBridgeSecret: arguments[0] });`, [TEST_BRIDGE_SECRET]);
 });
 
 after(async () => {

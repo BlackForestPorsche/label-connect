@@ -22,6 +22,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import {
+  TEST_BRIDGE_SECRET,
+  beginToolsCall,
+  endToolsCall,
+  labelsProveReply,
+} from "../helpers/proof.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const EXT = path.join(root, "extension/chromium");
@@ -91,6 +97,7 @@ function readBody(req) {
 }
 
 function toolsUnlock(person = "logan") {
+  tools.unlockedAt = Date.now();
   tools.session = {
     token: `tok-${tools.nextId}`,
     expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString(),
@@ -99,53 +106,67 @@ function toolsUnlock(person = "logan") {
   };
 }
 
+const TOOLS_INSTANCE = "1".repeat(32);
+
 function startTools() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
+    const raw = await readBody(req);
+    const address = `127.0.0.1:${TOOLS_PORT}`;
+    const nonce = await beginToolsCall(req, res, raw, { address, instance: TOOLS_INSTANCE });
+    if (!nonce) return;
+    const reply = (status, payload) => endToolsCall(res, status, payload, nonce, { address, instance: TOOLS_INSTANCE });
     tools.hits.push(`${req.method} ${url.pathname}`);
     if (req.method === "GET" && url.pathname === "/health") {
-      return json(res, 200, {
+      return reply(200, {
         hasSession: Boolean(tools.session),
         sessionId: tools.session ? tools.session.sessionId : "",
         person: tools.session ? tools.session.person : "",
         locked: !tools.session,
+        unlockedAt: tools.unlockedAt || 0,
       });
     }
     if (url.pathname === "/v1/widget-session") {
       if (req.method === "GET") {
-        if (!tools.session) return json(res, 404, { error: "no_session" });
-        return json(res, 200, tools.session);
+        if (!tools.session) return reply(404, { error: "no_session" });
+        return reply(200, tools.session);
       }
       if (req.method === "POST") {
-        const body = JSON.parse((await readBody(req)) || "{}");
+        const body = JSON.parse(raw || "{}");
         tools.session = {
           token: body.token,
           expiresAt: body.expiresAt,
           person: body.person || "logan",
           sessionId: `sess-${tools.nextId++}`,
         };
-        return json(res, 200, { ok: true });
+        tools.unlockedAt = Date.now();
+        return reply(200, { ok: true });
       }
       if (req.method === "DELETE") {
         tools.session = null;
-        return json(res, 200, { ok: true });
+        return reply(200, { ok: true });
       }
     }
     if (req.method === "POST" && url.pathname === "/v1/lock") {
       tools.session = null;
-      return json(res, 200, { ok: true });
+      return reply(200, { ok: true });
     }
-    return json(res, 404, { error: "not_found" });
+    return reply(404, { error: "not_found" });
   });
 }
 
 function startLabels() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
+    if (labelsProveReply(req, res, { address: `127.0.0.1:${LABELS_PORT}` })) return;
     if (req.method === "POST" && url.pathname === "/api/print-ro") {
+      if (!String(req.headers["x-blackforest-labels-auth"] || "").startsWith("v1 ")) {
+        return json(res, 401, { error: "labels_auth_required" });
+      }
       const body = JSON.parse((await readBody(req)) || "{}");
       labels.prints.push(body);
-      return json(res, 200, { ok: true, printed: true });
+      // Mock only. This suite never talks to a LabelWriter.
+      return json(res, 200, { ok: true, printed: false, dryRun: true });
     }
     return json(res, 404, { error: "not_found" });
   });
@@ -292,6 +313,7 @@ before(async () => {
   const cdp = await ctx.browser().newBrowserCDPSession();
   ({ id: extId } = await cdp.send("Extensions.loadUnpacked", { path: EXT }));
   sw = await worker();
+  await swEval((secret) => chrome.storage.local.set({ deskBridgeSecret: secret }), TEST_BRIDGE_SECRET);
 });
 
 after(async () => {

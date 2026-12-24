@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile, chmod } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
@@ -10,6 +10,13 @@ import { safePageKey } from "./shared/media.mjs";
 import { corsAllowed, isOtherLocalPage, writeOriginAllowed } from "./shared/cors.mjs";
 import { isLoopbackHostHeader, labelsHost } from "./shared/bind.mjs";
 import { labelsProof } from "./shared/bridge-secret.mjs";
+import {
+  LABELS_AUTH_HEADER,
+  LABELS_PAGE_COOKIE,
+  createLabelsCallerAuth,
+  shopDryRunWrite,
+  socketAddress,
+} from "./shared/labels-auth.mjs";
 import { createRoPrintStore } from "./shared/ro-idempotency.mjs";
 import { normalizeRoPayload, planRoPrint, renderRoLabelPdf, roLabelLines } from "./shared/ro-label.mjs";
 import {
@@ -26,6 +33,7 @@ const labelsFile = path.join(dataDir, "labels.json");
 const roPrintsFile = path.join(dataDir, "ro-prints.json");
 const roPrintStore = createRoPrintStore(roPrintsFile);
 const port = Number(process.env.PORT || 8080);
+const callerAuth = createLabelsCallerAuth();
 // Loopback on every platform. A non-loopback LABELS_HOST is ignored.
 const host = labelsHost();
 
@@ -82,6 +90,17 @@ function send(res, status, body, type = "application/json; charset=utf-8") {
   res.end(payload);
 }
 
+function writeCallerAllowed(req, url, raw) {
+  if (shopDryRunWrite(req.headers.origin, req.method, url.pathname, url.searchParams)) return true;
+  if (callerAuth.pageCookie(req.headers.cookie)) return true;
+  return callerAuth.acceptDesk(req.headers[LABELS_AUTH_HEADER], {
+    address: socketAddress(req.socket),
+    method: req.method,
+    target: url.pathname + url.search,
+    body: raw,
+  });
+}
+
 function applyCors(req, res, url) {
   const origin = String(req.headers.origin || "");
   if (!origin) return false;
@@ -106,8 +125,8 @@ function applyCors(req, res, url) {
   if (req.method !== "OPTIONS") return false;
   res.writeHead(204, {
     "access-control-allow-origin": origin,
-    "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+    "access-control-allow-headers": "content-type, x-page-size, x-width-pt, x-height-pt, x-copies, x-blackforest-labels-auth",
     "access-control-allow-private-network": "true",
     "access-control-max-age": "600",
     "cache-control": "no-store",
@@ -213,6 +232,10 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "PUT" && url.pathname === "/api/labels") {
       const raw = await readBody(req, 2_000_000);
+      if (!writeCallerAllowed(req, url, raw)) {
+        send(res, 401, { error: "labels_auth_required" });
+        return;
+      }
       const parsed = JSON.parse(raw.toString("utf8"));
       const docs = Array.isArray(parsed.docs) ? parsed.docs.slice(0, 40) : [];
       await mkdir(dataDir, { recursive: true });
@@ -230,6 +253,10 @@ const server = createServer(async (req, res) => {
         return;
       }
       const png = await readBody(req);
+      if (!writeCallerAllowed(req, url, png)) {
+        send(res, 401, { error: "labels_auth_required" });
+        return;
+      }
       if (png.length < 32) {
         send(res, 400, { error: "Nothing to print." });
         return;
@@ -259,6 +286,11 @@ const server = createServer(async (req, res) => {
         send(res, 403, { error: "localhost_only", message: "Desk updates are only available from this machine." });
         return;
       }
+      const raw = await readBody(req, 64_000);
+      if (!writeCallerAllowed(req, url, raw)) {
+        send(res, 401, { error: "labels_auth_required" });
+        return;
+      }
       const result = await exclusive(() => applyDeskExtensionUpdate(root));
       let status = 500;
       if (result.ok) status = 200;
@@ -276,6 +308,10 @@ const server = createServer(async (req, res) => {
     // AllData Create RO → real LabelWriter print (last name + model only).
     if (req.method === "POST" && url.pathname === "/api/print-ro") {
       const raw = await readBody(req, 64_000);
+      if (!writeCallerAllowed(req, url, raw)) {
+        send(res, 401, { error: "labels_auth_required" });
+        return;
+      }
       let parsed;
       try {
         parsed = JSON.parse(raw.toString("utf8") || "{}");
@@ -345,6 +381,21 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET") {
+      const launch = url.searchParams.get("launch");
+      if (url.pathname === "/" && launch) {
+        const token = callerAuth.takeLaunch(launch);
+        if (!token) {
+          send(res, 403, { error: "launch_expired" });
+          return;
+        }
+        res.writeHead(302, {
+          location: "/",
+          "set-cookie": `${LABELS_PAGE_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/`,
+          "cache-control": "no-store",
+        });
+        res.end();
+        return;
+      }
       let decoded;
       try {
         decoded = decodeURIComponent(url.pathname);
@@ -362,8 +413,16 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(port, host, () => {
+server.listen(port, host, async () => {
   const bound = server.address();
   const boundPort = bound && typeof bound === "object" ? bound.port : port;
+  try {
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const launchFile = path.join(dataDir, "page-launch");
+    await writeFile(launchFile, `${callerAuth.launchValue()}\n`, { mode: 0o600 });
+    await chmod(launchFile, 0o600);
+  } catch {
+    // The page can still open; writes then need Desk's proof.
+  }
   console.log(`Labels listening on ${host}:${boundPort}`);
 });

@@ -556,22 +556,40 @@ for (const [step, gateName] of [
   });
 }
 
-test("a Tools Lock still leaves a website sign-in in Desk", async () => {
+test("a Tools Lock signs Desk out after a website sign-in", async () => {
   const w = makeWorld();
   await w.run(1_000);
   await w.siteUnlockPageLoad();
   await w.run(GAP);
-  const token = w.world.storage.shopWidgetToken;
-  assert.ok(token);
+  assert.ok(w.world.storage.shopWidgetToken);
   w.world.storage.shopWidgetTokenSource = "site-gate";
   await w.api.resolveLotLastNames();
   assert.equal(w.world.storage.lotLastNames.length, 2);
 
   w.toolsLock();
   await w.run(GAP);
-  assert.equal(w.world.storage.shopWidgetToken, token);
-  assert.equal(w.world.storage.shopWidgetTokenSource, "site-gate");
+  assert.equal(w.world.storage.shopWidgetToken, "");
+  assert.equal(w.world.storage.shopWidgetTokenSource, "");
   assert.equal(w.world.storage.lotLastNames.length, 0);
+});
+
+test("a site Lock made while Tools is closed stays locked when Tools opens with its saved session", async () => {
+  const w = makeWorld();
+  await w.run(1_000);
+  w.world.tools.unlockedAt = w.now() - 60_000;
+  await w.api.syncSiteLockToTools({ reloadShopTabs: false, force: true });
+  const latch = await w.api.siteLatchState();
+  assert.equal(latch.toolsSessionId == null || latch.toolsSessionId === "", true);
+
+  w.toolsUnlock();
+  w.world.tools.unlockedAt = w.now() - 60_000;
+  await w.run(GAP);
+  assert.equal(w.world.tools.hasSession, false, "saved session is locked again");
+  assert.equal(w.gate(), false);
+
+  w.toolsUnlock();
+  await w.run(GAP);
+  assert.equal(w.gate(), true, "a later Tools unlock releases the latch");
 });
 
 test("an expired Tools session is not a Lock and keeps the website sign-in", async () => {

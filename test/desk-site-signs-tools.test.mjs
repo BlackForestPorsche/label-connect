@@ -5,6 +5,12 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { GATE, makeWorld } from "./helpers/desk-world.mjs";
+import {
+  TEST_BRIDGE_SECRET,
+  answerToolsProof,
+  toolsReplyProof,
+  toolsRequestNonce,
+} from "./helpers/proof.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const GATE_VALUE = "v2.1893456000000.logan.desk.proof";
@@ -82,8 +88,35 @@ test("an unlocked page sends bf_shop_gate on from-gate; a Desk Cookie header doe
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "not_found", body }));
   });
+  const toolsInstance = "1".repeat(32);
+  const toolsAddress = "127.0.0.1:8788";
   const tools = await listen(async (req, res) => {
     const body = await readBody(req);
+    if (answerToolsProof(req, res, { instance: toolsInstance, address: toolsAddress, body })) return;
+    const nonce = toolsRequestNonce(req, {
+      secret: TEST_BRIDGE_SECRET,
+      instance: toolsInstance,
+      address: toolsAddress,
+      body,
+    });
+    const reply = (status, payload) => {
+      const text = JSON.stringify(payload);
+      res.writeHead(status, {
+        "content-type": "application/json",
+        "x-blackforest-bridge-proof": toolsReplyProof(TEST_BRIDGE_SECRET, {
+          address: toolsAddress,
+          instance: toolsInstance,
+          nonce,
+          status,
+          body: text,
+        }),
+      });
+      res.end(text);
+    };
+    if (!nonce) {
+      reply(401, { error: "proof" });
+      return;
+    }
     let parsed = null;
     try {
       parsed = body ? JSON.parse(body) : null;
@@ -92,17 +125,14 @@ test("an unlocked page sends bf_shop_gate on from-gate; a Desk Cookie header doe
     }
     toolHits.push({ method: req.method, path: req.url, body: parsed });
     if (req.method === "GET" && req.url === "/health") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, hasSession: false, person: "", locked: true }));
+      reply(200, { ok: true, hasSession: false, person: "", locked: true });
       return;
     }
     if (req.method === "POST" && req.url === "/v1/widget-session") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
+      reply(200, { ok: true });
       return;
     }
-    res.writeHead(404, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: "not_found" }));
+    reply(404, { error: "not_found" });
   });
   const shopPort = shop.address().port;
   const toolsPort = tools.address().port;
@@ -155,6 +185,7 @@ test("an unlocked page sends bf_shop_gate on from-gate; a Desk Cookie header doe
             resolve({
               ok: status >= 200 && status < 300,
               status,
+              headers: { get: (name) => res.headers[String(name).toLowerCase()] || null },
               json: async () => JSON.parse(text),
               text: async () => text,
             });

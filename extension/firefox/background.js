@@ -94,10 +94,12 @@
     try {
       const target = await globalThis.AllDataRoLabels.labelsTarget(base);
       if (target.error) return { error: target.error };
+      const payload = JSON.stringify(body);
+      const proof = await globalThis.AllDataRoLabels.signLabelsWrite(target.base, "POST", "/api/print-ro", payload);
       response = await fetch(`${target.base}/api/print-ro`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", ...proof },
+        body: payload,
       });
     } catch {
       return { error: `Labels is not reachable at ${base}. Is it running?` };
