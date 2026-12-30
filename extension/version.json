@@ -1,6 +1,6 @@
 {
-  "version": "0.1.65",
-  "message": "Desk 0.1.65: Security fixes. Older Tools and Labels still work. Create R/O labels print as before.",
+  "version": "0.1.66",
+  "message": "Desk 0.1.66: Tools and Labels must prove themselves. Older installs stop syncing and stop Create R/O until they update. A Tools lock signs Desk out. Labels trusts only known Desk installs.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

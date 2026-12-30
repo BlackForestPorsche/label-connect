@@ -282,6 +282,12 @@
   function latchVerdict(health, nowMs = Date.now()) {
     if (!siteLatch) return "none";
     if (!health || !health.reachable || !health.hasSession) return "hold";
+    // Site Lock while Tools was closed: the saved Tools session is not a new unlock.
+    // Tools that report unlockedAt release the latch only when that unlock is later.
+    // Tools that do not report it keep the older session check, so a real unlock is not locked again.
+    if (!siteLatch.toolsSessionId && typeof health.unlockedAt === "number") {
+      return health.unlockedAt > siteLatch.at ? "release" : "relock";
+    }
     if (typeof health.sessionId === "string") {
       if (health.sessionId && health.sessionId !== siteLatch.toolsSessionId) return "release";
       return "relock";
@@ -523,7 +529,6 @@
     return api.DEFAULT_TOOLS_BRIDGE_BASE || DEFAULT_TOOLS_BRIDGE;
   }
 
-  const BRIDGE_SECRET_HEADER = "X-Blackforest-Bridge-Secret";
   const BRIDGE_SECRET_STORE = "deskBridgeSecret";
   const NATIVE_HOST = "com.blackforestautomotive.desk_bridge";
   const NATIVE_AGAIN_MS = 10_000;
@@ -569,9 +574,7 @@
    */
   const BRIDGE_AUTH_HEADER = "X-Blackforest-Bridge-Auth";
   const BRIDGE_PROOF_HEADER = "X-Blackforest-Bridge-Proof";
-  /** How long an older Tools, which cannot prove itself, is remembered as such. */
-  const OLD_TOOLS_MS = 30_000;
-  /** Who answers on the Tools port: `{ base, secret, instance }` or `{ base, old, until }`. */
+  /** Who answers on the Tools port: `{ base, secret, instance }`. */
   let toolsPeer = null;
 
   const toHex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -617,9 +620,7 @@
         return { base: url.origin, secret: known, instance };
       }
     }
-    if (api.REQUIRE_LOCAL_PROOF) throw new Error("Tools did not prove itself.");
-    // Without a secret nothing was asked, so ask again as soon as there is one.
-    return { base: url.origin, old: true, until: secret ? Date.now() + OLD_TOOLS_MS : 0 };
+    throw new Error("Tools did not prove itself.");
   }
 
   async function fetchSigned(url, init, peer) {
@@ -647,31 +648,17 @@
     throw new Error("The reply did not come from Black Forest Tools.");
   }
 
-  /** Tools before the proof: the secret itself, but never on /health, which anyone may ask. */
-  async function fetchOldTools(url, init) {
-    const send = async (opts) => {
-      const secret = url.pathname === "/health" ? "" : await bridgeSecret(opts);
-      const headers = { Accept: "application/json", ...init.headers };
-      if (secret) headers[BRIDGE_SECRET_HEADER] = secret;
-      return fetch(url.href, { ...init, headers, cache: "no-store" });
-    };
-    const response = await send();
-    return response && response.status === 401 ? send({ refresh: true }) : response;
-  }
-
   /** Throws when nothing answers there, or something that is not this person's Tools. */
   async function fetchToolsBridge(address, init = {}) {
     const url = localUrl(address);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const known =
-        attempt === 0 && toolsPeer?.base === url.origin && (toolsPeer.old ? Date.now() < toolsPeer.until : !init.body);
+      const known = attempt === 0 && toolsPeer?.base === url.origin && !init.body;
       // A body can hold the session or a customer: make sure right before it leaves.
       if (!known) {
         toolsPeer = null;
         toolsPeer = await greetTools(url, init.signal);
       }
-      const peer = toolsPeer;
-      const response = await (peer.old ? fetchOldTools(url, init) : fetchSigned(url, init, peer));
+      const response = await fetchSigned(url, init, toolsPeer);
       if (response) return response;
     }
     throw new Error("Tools did not accept the signed request.");
@@ -693,18 +680,38 @@
           secret,
           async (key) => data.proof === (await proofMac(key, ["bf-labels-1", "hello", addressOf(url), nonce])),
         );
-        if (ours) return { base: url.origin };
+        if (ours) return { base: url.origin, secret: ours };
         return {
           error: "Another program answers in place of Labels, so the label was not sent. Restart this computer, then print again.",
         };
       }
     }
-    if (!api.REQUIRE_LOCAL_PROOF) return { base: url.origin };
     return {
       error: secret
         ? "Labels on this computer is too old. Update Black Forest Tools, then print again."
         : "Desk could not check Labels. Start Black Forest Tools on this computer, then print again.",
     };
+  }
+
+  /** Proof for one Labels write. The raw secret stays off the request. */
+  async function signLabelsWrite(base, method, target, body) {
+    const url = localUrl(base);
+    const secret = await bridgeSecret();
+    if (!secret) throw new Error("Desk could not check Labels. Start Black Forest Tools on this computer, then print again.");
+    const time = String(Date.now());
+    const nonce = randomNonce();
+    const bytes = typeof body === "string" ? body : "";
+    const mac = await proofMac(secret, [
+      "bf-labels-1",
+      "write",
+      addressOf(url),
+      time,
+      nonce,
+      method,
+      target,
+      await sha256(bytes),
+    ]);
+    return { "X-Blackforest-Labels-Auth": `v1 ${time} ${nonce} ${mac}` };
   }
 
   /** `requestedAt`: when the shop was asked for this session. Dropped if a Lock came after. */
@@ -1664,11 +1671,31 @@
       }
       const hadGate = (await readShopGateCookie()).present;
       await clearShopGateCookie();
-      const stored = await storageGet(["shopWidgetTokenSource"]);
-      // A Tools lock still ends only the sign-in Tools handed over. Ending a website
-      // or PIN sign-in on a Tools lock is decision D250 and stays off.
-      if (observedToolsLock) await storageSet({ ...NO_LOT_NAMES });
-      if (stored.shopWidgetTokenSource === "tools-bridge") {
+      const stored = await storageGet(["shopWidgetToken", "shopWidgetTokenSource"]);
+      // A Tools lock signs Desk out too, including a PIN or website sign-in.
+      // Expiry and opening Desk on an already locked Tools do not take this path.
+      if (observedToolsLock) {
+        const token = stored.shopWidgetToken;
+        if (token) {
+          try {
+            const shop = await shopBaseUrl();
+            await fetch(`${shop}/api/widget/logout`, {
+              method: "POST",
+              headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+            });
+          } catch {
+            // Best effort. The local sign-in is cleared either way.
+          }
+        }
+        await storageSet({
+          shopWidgetToken: "",
+          shopWidgetTokenExpiresAt: 0,
+          shopWidgetTokenSource: "",
+          shopGateFromToolsAt: 0,
+          ...NO_LOT_NAMES,
+        });
+        await setPinBadge(true);
+      } else if (stored.shopWidgetTokenSource === "tools-bridge") {
         await storageSet({
           shopWidgetToken: "",
           shopWidgetTokenExpiresAt: 0,
@@ -2608,4 +2635,5 @@
   api.toolsBridgeBaseUrl = toolsBridgeBaseUrl;
   api.fetchToolsBridge = fetchToolsBridge;
   api.labelsTarget = labelsTarget;
+  api.signLabelsWrite = signLabelsWrite;
 })(globalThis);

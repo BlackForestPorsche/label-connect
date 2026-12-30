@@ -90,6 +90,12 @@ if ! server_up; then
   exit 1
 fi
 
+# The page trades this one-time launch value for a cookie. Opening the bare URL cannot print.
+LAUNCH_FILE="${LABELS_DATA_DIR:-$ROOT/data}/page-launch"
+if [[ -f "$LAUNCH_FILE" ]]; then
+  URL="${URL}?launch=$(tr -d '[:space:]' <"$LAUNCH_FILE")"
+fi
+
 # Dedicated window when possible; fall back to the default browser.
 if command -v firefox >/dev/null 2>&1; then
   firefox --new-window "$URL" >>"$LOG_FILE" 2>&1 &
