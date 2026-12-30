@@ -12,6 +12,8 @@
   const DEFAULT_TOOLS_BRIDGE = "http://127.0.0.1:8788";
   const GATE_COOKIE = "bf_shop_gate";
   const CACHE_MAX_AGE_MS = 5 * 60 * 1000;
+  /** A lock also forgets the customer names Desk kept from On the Lot. */
+  const NO_LOT_NAMES = Object.freeze({ lotLastNames: [], lotLastNamesAt: 0 });
   const PERSON_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
   const PIN_RE = /^\d{4,12}$/;
   /** Legacy Tools (no sessionId on /health): old quiet window after a website lock. */
@@ -53,7 +55,10 @@
    * cookie listener has not fired yet (event page wake, suspended page).
    */
   let gateSeen = false;
+  /** Desk took the gate away itself (Tools lock) and none has been back since. */
+  let deskClearedGate = false;
   function markGateSeen(value) {
+    if (value) deskClearedGate = false;
     if (value) bindGateSeenSession();
     else clearGateSeenSession();
     if (gateSeen === value) return;
@@ -143,9 +148,24 @@
     );
   }
   let lastToolsSessionId = null;
-  /** Last time something other than Desk removed bf_shop_gate (site Lock). */
+  /**
+   * When the site was last locked. Outlives the latch: a session the shop was asked for
+   * before this moment must not sign anyone back in, however late it arrives.
+   */
+  let lastSiteLockAt = 0;
+  const LAST_LOCK_KEY = "deskLastSiteLockAt";
+  function noteSiteLock() {
+    lastSiteLockAt = Date.now();
+    void storageSet({ [LAST_LOCK_KEY]: lastSiteLockAt });
+  }
+  /** Last time something other than Desk removed bf_shop_gate, until a gate is back. */
   let lastForeignGateRemovedAt = 0;
-  const FOREIGN_REMOVAL_SETTLE_MS = 1_500;
+  function lockedSince(requestedAt) {
+    const at = Number(requestedAt) || 0;
+    return at > 0 && Math.max(lastSiteLockAt, lastForeignGateRemovedAt) >= at;
+  }
+  /** Counts website and PIN sign-ins, so an older one can tell that a newer one replaced it. */
+  let signInSerial = 0;
   let deskGateWriteUntil = 0;
   let lastDeskGateValue = "";
   /** Page-context report: the shop tab's own cookie, not the extension jar. */
@@ -209,7 +229,9 @@
       GATE_SEEN_KEY,
       GATE_EXPIRY_KEY,
       GATE_SEEN_SESSION_KEY,
+      LAST_LOCK_KEY,
     ]);
+    lastSiteLockAt = Math.max(lastSiteLockAt, Number(stored[LAST_LOCK_KEY]) || 0);
     if (stored[GATE_SEEN_KEY] === true) gateSeen = true;
     if (!gateSeenSessionId && typeof stored[GATE_SEEN_SESSION_KEY] === "string") {
       gateSeenSessionId = stored[GATE_SEEN_SESSION_KEY];
@@ -504,6 +526,8 @@
   const BRIDGE_SECRET_HEADER = "X-Blackforest-Bridge-Secret";
   const BRIDGE_SECRET_STORE = "deskBridgeSecret";
   const NATIVE_HOST = "com.blackforestautomotive.desk_bridge";
+  const NATIVE_AGAIN_MS = 10_000;
+  let nativeAskedAt = 0;
   let cachedBridgeSecret = "";
 
   async function readNativeBridgeSecret() {
@@ -529,30 +553,171 @@
         return cachedBridgeSecret;
       }
     }
+    // Each question starts a program, and Desk asks Tools several times a second.
+    if (Date.now() - nativeAskedAt < NATIVE_AGAIN_MS) return cachedBridgeSecret;
+    nativeAskedAt = Date.now();
     const secret = await readNativeBridgeSecret();
     cachedBridgeSecret = secret;
     if (secret) await storageSet({ [BRIDGE_SECRET_STORE]: secret });
     return secret;
   }
 
-  async function bridgeAuthHeaders(extra = {}, opts = {}) {
-    const headers = { Accept: "application/json", ...extra };
-    const secret = await bridgeSecret(opts);
-    if (secret) headers[BRIDGE_SECRET_HEADER] = secret;
-    return headers;
+  /**
+   * Proof that Tools and Desk both know the bridge secret, without sending it. Another
+   * program can take the port while Tools is closed, so Desk checks before it says
+   * anything. The format is described in Tools' src/bridge-proof.js.
+   */
+  const BRIDGE_AUTH_HEADER = "X-Blackforest-Bridge-Auth";
+  const BRIDGE_PROOF_HEADER = "X-Blackforest-Bridge-Proof";
+  /** How long an older Tools, which cannot prove itself, is remembered as such. */
+  const OLD_TOOLS_MS = 30_000;
+  /** Who answers on the Tools port: `{ base, secret, instance }` or `{ base, old, until }`. */
+  let toolsPeer = null;
+
+  const toHex = (bytes) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+  const randomNonce = () => toHex(root.crypto.getRandomValues(new Uint8Array(16)));
+  const sha256 = async (text) => toHex(await root.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+
+  async function proofMac(secret, lines) {
+    const utf8 = new TextEncoder();
+    const algorithm = { name: "HMAC", hash: "SHA-256" };
+    const key = await root.crypto.subtle.importKey("raw", utf8.encode(secret), algorithm, false, ["sign"]);
+    return toHex(await root.crypto.subtle.sign("HMAC", key, utf8.encode(lines.join("\n"))));
   }
 
-  async function fetchToolsBridge(url, init = {}) {
-    const headers = await bridgeAuthHeaders(init.headers || {});
-    let response = await fetch(url, { ...init, headers, cache: init.cache || "no-store" });
-    if (response && response.status === 401) {
-      const retryHeaders = await bridgeAuthHeaders(init.headers || {}, { refresh: true });
-      response = await fetch(url, { ...init, headers: retryHeaders, cache: init.cache || "no-store" });
+  /** `localhost` can also be ::1, where another program may listen. The proof names one address. */
+  function localUrl(url) {
+    const parsed = new URL(url);
+    if (parsed.hostname === "localhost") parsed.hostname = "127.0.0.1";
+    return parsed;
+  }
+
+  const addressOf = (url) => `${url.hostname}:${url.port || 80}`;
+
+  /** The secret behind `isProof`, reading it again from Tools once if ours is old. "" = not Tools. */
+  async function matchingSecret(secret, isProof) {
+    if (await isProof(secret)) return secret;
+    const fresh = await bridgeSecret({ refresh: true });
+    return fresh && fresh !== secret && (await isProof(fresh)) ? fresh : "";
+  }
+
+  async function greetTools(url, signal) {
+    const secret = root.crypto?.subtle ? await bridgeSecret() : "";
+    if (secret) {
+      const nonce = randomNonce();
+      const response = await fetch(`${url.origin}/v1/hello?nonce=${nonce}`, { cache: "no-store", signal });
+      const data = response.ok ? await response.json().catch(() => null) : null;
+      if (data && typeof data.proof === "string") {
+        const instance = String(data.instance);
+        const known = await matchingSecret(
+          secret,
+          async (key) => data.proof === (await proofMac(key, ["bf-bridge-1", "hello", addressOf(url), nonce, instance])),
+        );
+        if (!known) throw new Error("Another program answers on the Black Forest Tools port.");
+        return { base: url.origin, secret: known, instance };
+      }
     }
-    return response;
+    if (api.REQUIRE_LOCAL_PROOF) throw new Error("Tools did not prove itself.");
+    // Without a secret nothing was asked, so ask again as soon as there is one.
+    return { base: url.origin, old: true, until: secret ? Date.now() + OLD_TOOLS_MS : 0 };
   }
 
-  async function storeWidgetToken({ token, expiresAt, person, source, publishToTools = true } = {}) {
+  async function fetchSigned(url, init, peer) {
+    const method = init.method || "GET";
+    const time = String(Date.now());
+    const nonce = randomNonce();
+    const { secret, instance } = peer;
+    const mac = await proofMac(secret, [
+      "bf-bridge-1", "request", addressOf(url), instance, time, nonce,
+      method, url.pathname + url.search, await sha256(init.body || ""),
+    ]);
+    const response = await fetch(url.href, {
+      ...init,
+      headers: { Accept: "application/json", ...init.headers, [BRIDGE_AUTH_HEADER]: `v1 ${instance} ${time} ${nonce} ${mac}` },
+      cache: "no-store",
+    });
+    const { ok, status, headers } = response;
+    const text = await response.text();
+    const lines = ["bf-bridge-1", "reply", addressOf(url), instance, nonce, String(status), await sha256(text)];
+    if (headers.get(BRIDGE_PROOF_HEADER) === (await proofMac(secret, lines))) {
+      return { ok, status, headers, text: async () => text, json: async () => JSON.parse(text) };
+    }
+    // A restarted Tools does not know the greeting from before.
+    if (status === 401) return null;
+    throw new Error("The reply did not come from Black Forest Tools.");
+  }
+
+  /** Tools before the proof: the secret itself, but never on /health, which anyone may ask. */
+  async function fetchOldTools(url, init) {
+    const send = async (opts) => {
+      const secret = url.pathname === "/health" ? "" : await bridgeSecret(opts);
+      const headers = { Accept: "application/json", ...init.headers };
+      if (secret) headers[BRIDGE_SECRET_HEADER] = secret;
+      return fetch(url.href, { ...init, headers, cache: "no-store" });
+    };
+    const response = await send();
+    return response && response.status === 401 ? send({ refresh: true }) : response;
+  }
+
+  /** Throws when nothing answers there, or something that is not this person's Tools. */
+  async function fetchToolsBridge(address, init = {}) {
+    const url = localUrl(address);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const known =
+        attempt === 0 && toolsPeer?.base === url.origin && (toolsPeer.old ? Date.now() < toolsPeer.until : !init.body);
+      // A body can hold the session or a customer: make sure right before it leaves.
+      if (!known) {
+        toolsPeer = null;
+        toolsPeer = await greetTools(url, init.signal);
+      }
+      const peer = toolsPeer;
+      const response = await (peer.old ? fetchOldTools(url, init) : fetchSigned(url, init, peer));
+      if (response) return response;
+    }
+    throw new Error("Tools did not accept the signed request.");
+  }
+
+  /**
+   * Is the program on the Labels port this person's Labels? It is about to get a customer's
+   * name. `{ base }` to print to, or `{ error }`. Throws when nothing answers.
+   */
+  async function labelsTarget(address) {
+    const url = localUrl(address);
+    const secret = root.crypto?.subtle ? await bridgeSecret() : "";
+    if (secret) {
+      const nonce = randomNonce();
+      const response = await fetch(`${url.origin}/api/prove?nonce=${nonce}`, { cache: "no-store" });
+      const data = response.ok ? await response.json().catch(() => null) : null;
+      if (data && typeof data.proof === "string") {
+        const ours = await matchingSecret(
+          secret,
+          async (key) => data.proof === (await proofMac(key, ["bf-labels-1", "hello", addressOf(url), nonce])),
+        );
+        if (ours) return { base: url.origin };
+        return {
+          error: "Another program answers in place of Labels, so the label was not sent. Restart this computer, then print again.",
+        };
+      }
+    }
+    if (!api.REQUIRE_LOCAL_PROOF) return { base: url.origin };
+    return {
+      error: secret
+        ? "Labels on this computer is too old. Update Black Forest Tools, then print again."
+        : "Desk could not check Labels. Start Black Forest Tools on this computer, then print again.",
+    };
+  }
+
+  /** `requestedAt`: when the shop was asked for this session. Dropped if a Lock came after. */
+  async function storeWidgetToken({
+    token,
+    expiresAt,
+    person,
+    source,
+    publishToTools = true,
+    requestedAt = 0,
+  } = {}) {
+    await latchReady;
+    if (lockedSince(requestedAt)) return { error: SITE_LOCKED_TEXT, reason: "site_locked" };
     const parsedExpiry = expiresAt ? Date.parse(expiresAt) : NaN;
     const ttlMs = Number.isFinite(parsedExpiry)
       ? Math.max(parsedExpiry - Date.now(), 60_000)
@@ -561,10 +726,16 @@
     const src = source || "pin";
     // Website unlock wins — clear quiet + arm hold so throttle lock-wins cannot
     // clear the Firefox gate ~30s later (unlock-bounce-30s.md).
-    if (src === "shop-site" || src === "site-gate" || src === "pin") {
+    const signsIn = src === "shop-site" || src === "site-gate" || src === "pin";
+    if (signsIn) {
       releaseSiteLatch();
       armUnlockHold();
+      signInSerial += 1;
     }
+    const serial = signInSerial;
+    const epoch = latchEpoch;
+    /** A Lock came in while this sign-in was still on its way to Tools. */
+    const lockedMeanwhile = () => epoch !== latchEpoch && serial === signInSerial;
     await storageSet({
       shopWidgetToken: token,
       shopWidgetTokenExpiresAt: Date.now() + ttlMs,
@@ -575,11 +746,7 @@
     await setPinBadge(false);
     // Website → Tools unlock: push Bearer into :8788 so Tools SPA leaves /unlock.
     let toolsPublished = false;
-    if (
-      publishToTools &&
-      token &&
-      (src === "shop-site" || src === "site-gate" || src === "pin")
-    ) {
+    if (publishToTools && token && signsIn && !lockedMeanwhile()) {
       const expiresIso = Number.isFinite(parsedExpiry)
         ? new Date(parsedExpiry).toISOString()
         : new Date(Date.now() + ttlMs).toISOString();
@@ -587,8 +754,15 @@
         token,
         expiresAt: expiresIso,
         person: normalized,
+        cancelled: lockedMeanwhile,
       });
       toolsPublished = Boolean(published && published.ok);
+    }
+    if (signsIn && lockedMeanwhile()) {
+      // Tools may have taken the session just after it was locked. Lock it again.
+      if (!siteLatch) engageSiteLatch();
+      await relockTools();
+      return { error: SITE_LOCKED_TEXT, reason: "site_locked" };
     }
     return { ok: true, person: normalized, source: src, toolsPublished };
   }
@@ -597,7 +771,7 @@
    * Publish Desk/site Bearer into Tools shared file (POST :8788/v1/widget-session).
    * Tools onPublished → exchange → Electron bf_shop_gate (website unlock → Tools unlock).
    */
-  async function publishSessionToToolsBridge({ token, expiresAt, person } = {}) {
+  async function publishSessionToToolsBridge({ token, expiresAt, person, cancelled = () => false } = {}) {
     if (!token || !expiresAt) {
       return { ok: false, reason: "bad_payload" };
     }
@@ -613,6 +787,7 @@
       if (attempt > 0) {
         await new Promise((r) => setTimeout(r, 200 * attempt));
       }
+      if (cancelled()) return { ok: false, reason: "site_locked" };
       let response;
       try {
         response = await fetchToolsBridge(`${base}/v1/widget-session`, {
@@ -628,6 +803,7 @@
         last = { ok: false, reason: "publish_failed", status: response.status };
         continue;
       }
+      if (cancelled()) return { ok: false, reason: "site_locked" };
       armUnlockHold();
       return { ok: true, reason: "published", attempts: attempt + 1 };
     }
@@ -681,6 +857,8 @@
     if (!force && unlockHoldActive()) {
       return { ok: false, skipped: "unlock_hold", reason: "unlock_hold" };
     }
+    noteSiteLock();
+    unlockHoldUntil = 0;
     const pre = await probeToolsBridgeHealth();
     engageSiteLatch(
       pre.reachable ? (pre.hasSession ? (pre.sessionId ?? null) : "") : lastToolsSessionId,
@@ -696,6 +874,7 @@
       shopWidgetTokenExpiresAt: 0,
       shopGateFromToolsAt: 0,
       shopWidgetTokenSource: "",
+      ...NO_LOT_NAMES,
     });
     await setPinBadge(true);
     const locked = await lockToolsViaBridge();
@@ -913,11 +1092,7 @@
     const base = await toolsBridgeBaseUrl();
     let response;
     try {
-      response = await fetch(`${base}/health`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        cache: "no-store",
-      });
+      response = await fetchToolsBridge(`${base}/health`);
     } catch {
       return { reachable: false, reason: "bridge_unreachable" };
     }
@@ -942,6 +1117,7 @@
       reachable: true,
       sessionId,
       locked: data && typeof data.locked === "boolean" ? data.locked : undefined,
+      unlockedAt: data && typeof data.unlockedAt === "number" ? data.unlockedAt : undefined,
       sessionExpired,
       hasSession,
       person: data && data.person ? String(data.person) : "",
@@ -953,11 +1129,7 @@
   async function readToolsStatus() {
     const base = await toolsBridgeBaseUrl();
     try {
-      const response = await fetch(`${base}/health`, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        cache: "no-store",
-      });
+      const response = await fetchToolsBridge(`${base}/health`);
       const data = response.ok ? await response.json() : null;
       const hasSession = Boolean(data && data.hasSession);
       return {
@@ -976,6 +1148,7 @@
     if (!runtime?.cookies?.remove) return { ok: false, reason: "no_cookies_api" };
     deskGateWriteUntil = Date.now() + DESK_GATE_WRITE_MS;
     markGateSeen(false);
+    deskClearedGate = true;
     noteGateExpiry(0);
     let removed = false;
     for (const query of shopGateQueries(base, name)) {
@@ -1492,11 +1665,16 @@
       const hadGate = (await readShopGateCookie()).present;
       await clearShopGateCookie();
       const stored = await storageGet(["shopWidgetTokenSource"]);
+      // A Tools lock still ends only the sign-in Tools handed over. Ending a website
+      // or PIN sign-in on a Tools lock is decision D250 and stays off.
+      if (observedToolsLock) await storageSet({ ...NO_LOT_NAMES });
       if (stored.shopWidgetTokenSource === "tools-bridge") {
         await storageSet({
           shopWidgetToken: "",
           shopWidgetTokenExpiresAt: 0,
+          shopWidgetTokenSource: "",
           shopGateFromToolsAt: 0,
+          ...NO_LOT_NAMES,
         });
         await setPinBadge(true);
       }
@@ -1530,7 +1708,18 @@
       };
     }
 
+    // A Lock during the calls below wins: nothing after it may sign the page back in.
+    const epoch = latchEpoch;
+    const lockedMeanwhile = () => epoch !== latchEpoch || Boolean(siteLatch);
+    const siteLocked = () => ({
+      ok: false,
+      locked: true,
+      shouldReload: false,
+      reason: "site_locked",
+      error: SITE_LOCKED_TEXT,
+    });
     const fromTools = await importToolsWidgetSession();
+    if (lockedMeanwhile()) return siteLocked();
     if (!fromTools.ok) {
       return fromTools;
     }
@@ -1581,6 +1770,10 @@
       lastHandoffAt = nowMs;
       lastHandoffSessionId = sessionId;
       const handed = await mintShopHandoff(token);
+      if (lockedMeanwhile()) {
+        lastHandoffAt = 0;
+        return siteLocked();
+      }
       if (handed.ok) {
         armUnlockHold();
         let navigated = false;
@@ -1654,6 +1847,7 @@
   async function importSiteGateSession() {
     await latchReady;
     const epoch = latchEpoch;
+    const requestedAt = Date.now();
     const gate = await readShopGateCookie();
     if (gate.present) {
       armUnlockHold();
@@ -1719,10 +1913,14 @@
       expiresAt,
       person: data.person,
       source: "site-gate",
+      requestedAt,
     });
   }
 
   async function importToolsWidgetSession() {
+    await latchReady;
+    const epoch = latchEpoch;
+    const requestedAt = Date.now();
     const base = await toolsBridgeBaseUrl();
     let response;
     try {
@@ -1750,6 +1948,10 @@
     if (!response.ok) {
       return { error: friendlyWidgetError(data && data.error, response.status), reason: "bridge_error" };
     }
+    // Locked while Tools was answering: do not keep the session it handed over.
+    if (epoch !== latchEpoch || lastSiteLockAt > requestedAt) {
+      return { error: SITE_LOCKED_TEXT, reason: "site_locked" };
+    }
     const token = data?.token || data?.accessToken || data?.bearer;
     if (!token) return { error: "Tools did not finish its sign-in. Lock and unlock Tools, then try again.", reason: "bad_payload" };
     return storeWidgetToken({
@@ -1773,6 +1975,7 @@
     }
 
     const base = await shopBaseUrl();
+    const requestedAt = Date.now();
     let response;
     try {
       response = await fetch(`${base}/api/widget/session`, {
@@ -1801,6 +2004,7 @@
       expiresAt: data.expiresAt,
       person: data.person || normalized,
       source: "pin",
+      requestedAt,
     });
   }
 
@@ -1848,6 +2052,8 @@
     if (gate.present) return { skipped: "gate_present" };
     if (gate.unknown) return { skipped: "gate_unknown" };
     if (unlockHoldActive()) return { skipped: "unlock_hold" };
+    // Tools may be unlocked again before this debounced check runs. That is not a site lock.
+    if (deskClearedGate) return { skipped: "desk_cleared" };
     // cookies.set over an existing gate removes (cause "overwrite") then re-adds it.
     if (String(info.cause || "").toLowerCase() === "overwrite") return { skipped: "gate_overwrite" };
     if (removalIsNaturalExpiry(info.cause, info.expirationDate) || gateLapsedNaturally()) {
@@ -2228,16 +2434,14 @@
   async function resolveLotLastNames() {
     const cached = await storageGet(["lotLastNames", "lotLastNamesAt"]);
     const cachedNames = Array.isArray(cached.lotLastNames) ? cached.lotLastNames : [];
+    const loggedOut = { needsAuth: true, names: [], source: "auth", message: LOT_LOGGED_OUT_TEXT };
     const auth = await ensureWidgetToken({ trySite: true, tryTools: true });
     if (auth.needsAuth) {
       await setPinBadge(true);
-      return {
-        needsAuth: true,
-        names: cachedNames,
-        source: cachedNames.length ? "cache" : "auth",
-        message: LOT_LOGGED_OUT_TEXT,
-      };
+      return loggedOut;
     }
+    /** Desk was locked while the shop was answering. */
+    const lockedMeanwhile = async () => !(await storageGet(["shopWidgetToken"])).shopWidgetToken;
 
     const base = await shopBaseUrl();
     let response;
@@ -2250,6 +2454,7 @@
         },
       });
     } catch {
+      if (await lockedMeanwhile()) return loggedOut;
       return {
         error: "Couldn’t reach the shop site. Check the internet connection, then press Refresh.",
         names: cachedNames,
@@ -2284,6 +2489,7 @@
     } catch {
       data = null;
     }
+    if (await lockedMeanwhile()) return loggedOut;
     if (!response.ok) {
       // The lot list failed to load. That is not a sign-in problem, so no PIN advice.
       return {
@@ -2375,7 +2581,16 @@
     }
     return syncSiteLockToTools({ reloadShopTabs: false });
   };
+  /** Called at once, before the debounce that tells a Lock from a cookie swap. */
+  api.noteGateCookieRemoved = (info = {}) => {
+    if (Date.now() < deskGateWriteUntil) return;
+    if (String(info.cause || "").toLowerCase() === "overwrite") return;
+    if (removalIsNaturalExpiry(info.cause, info.expirationDate)) return;
+    lastForeignGateRemovedAt = Date.now();
+  };
   api.noteGateCookieAdded = async () => {
+    // A gate that came straight back was a cookie swap, not a Lock.
+    lastForeignGateRemovedAt = 0;
     await latchReady;
     await readShopGateCookie();
   };
@@ -2391,6 +2606,6 @@
   api.resolveLotLastNames = resolveLotLastNames;
   api.loadLotLastNames = loadLotLastNames;
   api.toolsBridgeBaseUrl = toolsBridgeBaseUrl;
-  api.bridgeAuthHeaders = bridgeAuthHeaders;
   api.fetchToolsBridge = fetchToolsBridge;
+  api.labelsTarget = labelsTarget;
 })(globalThis);

@@ -1,6 +1,6 @@
 {
-  "version": "0.1.64",
-  "message": "Desk 0.1.64: Tools bridge calls send the machine-local bridge secret. Create R/O LabelWriter path unchanged.",
+  "version": "0.1.65",
+  "message": "Desk 0.1.65: Security fixes. Older Tools and Labels still work. Create R/O labels print as before.",
   "url": "https://github.com/BlackForestPorsche/label-connect/releases/tag/desk-extension",
   "chromiumMessage": "Click Download update, unzip Black.Forest.Desk-chromium.zip over your Desk folder, then press Reload Desk."
 }

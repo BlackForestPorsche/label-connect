@@ -105,10 +105,10 @@ function startDesk({ html, contentFile = "extension/shared/content.js", dir = "e
     for (const mo of observers) mo.cb([]);
   }
 
-  function fire(type, target = button) {
+  function fire(type, target = button, init = {}) {
     const path = [];
     for (let n = target; n; n = n.parentNode) path.push(n);
-    listeners[type]?.({ type, target, composedPath: () => path });
+    listeners[type]?.({ type, target, isTrusted: true, composedPath: () => path, ...init });
   }
 
   return {
@@ -520,4 +520,22 @@ test("Create success copy on the page never becomes the RO number or the QR link
   assert.equal(desk.sent[0].roNumber, "");
   assert.equal(desk.sent[0].lotUrl, "https://shop.blackforestautomotive.com/lot");
   assert.equal(listenerMessages(desk)[0].fields.ro, undefined);
+});
+
+test("clicks and keys faked by a page script print nothing and tell the listener nothing", () => {
+  const desk = startDesk({ html: `${FORM("Boxster")}<a class="close">Close R/O</a>` });
+  const listenerMessages = () => desk.messages.filter((m) => m.type === "dwight-nudge").length;
+  const close = desk.document.querySelector(".close");
+  const fake = { isTrusted: false };
+  desk.fire("pointerdown", desk.button, fake);
+  desk.fire("click", desk.button, fake);
+  desk.fire("keydown", desk.button, { ...fake, key: "Enter" });
+  desk.fire("click", close, fake);
+  desk.removeCreate();
+  desk.advance(30_000);
+  assert.equal(desk.sent.length, 0);
+  assert.equal(listenerMessages(), 0);
+
+  desk.fire("click", close);
+  assert.equal(listenerMessages(), 1, "a real Close click still counts");
 });

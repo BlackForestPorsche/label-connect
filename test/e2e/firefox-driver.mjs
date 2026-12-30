@@ -184,6 +184,28 @@ export async function startFirefox({ extension, proxyPort, prefs = {}, port = 44
       const el = await s("POST", "/element", { using: "css selector", value: selector });
       await s("POST", `/element/${Object.values(el)[0]}/value`, { text });
     },
+    /** Elements inside a (closed) shadow root. Page scripts cannot reach these; WebDriver can. */
+    async shadow(hostSelector, selector) {
+      const host = await s("POST", "/element", { using: "css selector", value: hostSelector });
+      const shadowRoot = await s("GET", `/element/${Object.values(host)[0]}/shadow`);
+      const found = await s("POST", `/shadow/${Object.values(shadowRoot)[0]}/elements`, {
+        using: "css selector",
+        value: selector,
+      });
+      return found.map((el) => {
+        const id = Object.values(el)[0];
+        return {
+          prop: (name) => s("GET", `/element/${id}/property/${name}`),
+          click: () => s("POST", `/element/${id}/click`, {}),
+          type: (text) => s("POST", `/element/${id}/value`, { text }),
+        };
+      });
+    },
+    /** A real mouse click. element.click() from a script is not trusted, and Desk ignores it. */
+    async click(selector) {
+      const el = await s("POST", "/element", { using: "css selector", value: selector });
+      await s("POST", `/element/${Object.values(el)[0]}/click`, {});
+    },
     async screenshot(file, selector) {
       let b64;
       if (selector) {

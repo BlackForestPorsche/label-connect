@@ -386,3 +386,202 @@ test("/unlock: gate present or ran out is not a lock; gate removed early under t
   await w.advance(HOUR + 1_000);
   assert.notEqual(await w.api.siteUnlockPageNotLockReason(health), "", "ran out: expiry");
 });
+
+test("a site lock forgets the customer names, also when they were still loading", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  w.toolsUnlock();
+  await w.run(GAP);
+  assert.deepEqual([...(await w.api.resolveLotLastNames()).names], ["Baker", "Whatcott"]);
+  assert.deepEqual([...w.world.storage.lotLastNames], ["Baker", "Whatcott"]);
+
+  let release;
+  w.world.lotGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const loading = w.api.resolveLotLastNames();
+  await w.settle();
+  await w.siteLock();
+  assert.deepEqual([...w.world.storage.lotLastNames], []);
+  release();
+  const late = await loading;
+  assert.equal(late.needsAuth, true);
+  assert.deepEqual([...late.names], []);
+  assert.deepEqual([...w.world.storage.lotLastNames], [], "a late answer is not stored");
+});
+
+test("a Tools lock that signs Desk out forgets the customer names", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  w.toolsUnlock();
+  await w.run(GAP);
+  await w.api.resolveLotLastNames();
+  w.toolsLock();
+  await w.run(GAP);
+  assert.equal(w.world.storage.shopWidgetToken, "");
+  assert.deepEqual([...w.world.storage.lotLastNames], []);
+});
+
+test("a logged-out Desk returns no cached names", async () => {
+  const w = makeWorld();
+  w.world.storage.lotLastNames = ["Whatcott"];
+  const result = await w.api.resolveLotLastNames();
+  assert.equal(result.needsAuth, true);
+  assert.deepEqual([...result.names], []);
+});
+
+test("a clicked site Lock right after an unlock locks Tools and Desk; an inferred one is still held off", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  w.world.dropPublish = true; // Tools has not caught up yet, so the hold stays armed.
+  await w.siteUnlockPageLoad();
+  w.toolsUnlock();
+  w.api.armUnlockHold();
+
+  const inferred = await w.api.syncSiteLockToTools({ reloadShopTabs: false });
+  assert.equal(inferred.skipped, "unlock_hold");
+  assert.equal(w.world.tools.hasSession, true);
+  assert.equal(w.gate(), true);
+
+  const clicked = await w.api.syncSiteLockToTools({ reloadShopTabs: false, force: true });
+  assert.equal(clicked.locked, true);
+  assert.equal(w.world.tools.hasSession, false);
+  assert.equal(w.gate(), false);
+  assert.equal(w.world.storage.shopWidgetToken, "");
+  await w.run(GAP);
+  assert.equal(w.world.tools.hasSession, false, "stays locked");
+  assert.equal(w.gate(), false);
+});
+
+const lateSession = (w, requestedAt) => ({
+  token: "bearer-late",
+  expiresAt: new Date(requestedAt + 3_600_000).toISOString(),
+  person: "logan",
+  source: "shop-site",
+  requestedAt,
+});
+
+test("a site session asked for before a Lock is dropped when it arrives after it", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  w.toolsUnlock();
+  await w.run(GAP);
+  const requestedAt = w.now();
+  await w.advance(50);
+  await w.api.syncSiteLockToTools({ reloadShopTabs: false, force: true });
+  const late = await w.api.storeWidgetToken(lateSession(w, requestedAt));
+  assert.equal(late.reason, "site_locked");
+  assert.equal(w.world.storage.shopWidgetToken, "");
+  assert.equal(w.world.tools.hasSession, false);
+  assert.ok(w.api.siteLatchState(), "still locked");
+
+  // Also after Tools was unlocked again, and after the background page restarted.
+  w.toolsUnlock();
+  await w.run(2_000);
+  assert.equal(w.api.siteLatchState(), null);
+  assert.equal((await w.api.storeWidgetToken(lateSession(w, requestedAt))).reason, "site_locked");
+  w.boot();
+  assert.equal((await w.api.storeWidgetToken(lateSession(w, requestedAt))).reason, "site_locked");
+
+  // A sign-in that starts after the Lock is a real one.
+  const fresh = await w.api.storeWidgetToken(lateSession(w, w.now()));
+  assert.equal(fresh.ok, true);
+  assert.equal(w.world.storage.shopWidgetToken, "bearer-late");
+});
+
+test("the gate cookie going away counts as a Lock at once; a cookie swap does not", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  const requestedAt = w.now();
+  await w.advance(50);
+  w.api.noteGateCookieRemoved({ cause: "explicit" });
+  assert.equal((await w.api.storeWidgetToken(lateSession(w, requestedAt))).reason, "site_locked");
+  await w.api.noteGateCookieAdded();
+  assert.equal((await w.api.storeWidgetToken(lateSession(w, requestedAt))).ok, true);
+  w.api.noteGateCookieRemoved({ cause: "overwrite" });
+  assert.equal((await w.api.storeWidgetToken(lateSession(w, requestedAt))).ok, true);
+});
+
+test("a Lock while a sign-in is still being handed to Tools locks Tools again", async () => {
+  const w = makeWorld();
+  await w.run(800);
+  let release;
+  w.world.publishGate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const signingIn = w.api.storeWidgetToken(lateSession(w, w.now()));
+  await w.settle();
+  await w.advance(50);
+  await w.api.syncSiteLockToTools({ reloadShopTabs: false, force: true });
+  release();
+  assert.equal((await signingIn).reason, "site_locked");
+  assert.equal(w.world.tools.hasSession, false);
+  assert.equal(w.world.storage.shopWidgetToken, "");
+  await w.run(GAP);
+  assert.equal(w.world.tools.hasSession, false);
+  assert.equal(w.gate(), false);
+});
+
+for (const [step, gateName] of [
+  ["Tools session import", "importGate"],
+  ["sign-in link", "handoffGate"],
+]) {
+  test(`a Lock during the ${step} stops the handoff`, async () => {
+    const w = makeWorld();
+    await w.run(800);
+    w.toolsUnlock();
+    await w.run(GAP);
+    w.world.tabs = [{ id: 1, url: "https://shop.blackforestautomotive.com/unlock" }];
+    w.world.tabUpdates.length = 0;
+    let release;
+    w.world[gateName] = new Promise((resolve) => {
+      release = resolve;
+    });
+    const handoff = w.api.syncToolsSessionToSite({ pageSignedIn: false, tabId: 1, forceExchange: true });
+    await w.settle();
+    await w.advance(50);
+    await w.api.syncSiteLockToTools({ reloadShopTabs: false, force: true });
+    release();
+    const result = await handoff;
+    w.world[gateName] = null;
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "site_locked");
+    assert.equal(result.handoffUrl, undefined);
+    assert.deepEqual(w.world.tabUpdates, [], "no tab is sent to the sign-in link");
+    assert.equal(w.world.storage.shopWidgetToken, "", "the imported session is not kept");
+    assert.equal(w.gate(), false);
+    await w.run(GAP);
+    assert.equal(w.gate(), false);
+    assert.equal(w.world.tools.hasSession, false);
+  });
+}
+
+test("a Tools Lock still leaves a website sign-in in Desk", async () => {
+  const w = makeWorld();
+  await w.run(1_000);
+  await w.siteUnlockPageLoad();
+  await w.run(GAP);
+  const token = w.world.storage.shopWidgetToken;
+  assert.ok(token);
+  w.world.storage.shopWidgetTokenSource = "site-gate";
+  await w.api.resolveLotLastNames();
+  assert.equal(w.world.storage.lotLastNames.length, 2);
+
+  w.toolsLock();
+  await w.run(GAP);
+  assert.equal(w.world.storage.shopWidgetToken, token);
+  assert.equal(w.world.storage.shopWidgetTokenSource, "site-gate");
+  assert.equal(w.world.storage.lotLastNames.length, 0);
+});
+
+test("an expired Tools session is not a Lock and keeps the website sign-in", async () => {
+  const w = makeWorld();
+  await w.run(1_000);
+  await w.siteUnlockPageLoad();
+  await w.run(GAP);
+  w.world.tools.hasSession = false;
+  w.world.tools.expired = true;
+  await w.run(GAP);
+  assert.ok(w.world.storage.shopWidgetToken);
+  assert.equal(w.world.logouts, undefined);
+});

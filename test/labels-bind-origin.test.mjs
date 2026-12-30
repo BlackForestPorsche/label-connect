@@ -7,6 +7,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { labelsHost } from "../shared/bind.mjs";
+import { labelsProof } from "../shared/bridge-secret.mjs";
+import { corsAllowed } from "../shared/cors.mjs";
+import { sharedProbe } from "../shared/probe.mjs";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const SERVER = path.join(root, "server.mjs");
@@ -181,4 +184,104 @@ test("Labels print and save refuse no Origin, and Create RO dry-run stays availa
     assert.equal(editorSave.status, 200);
     assert.equal(editorSave.body.ok, true);
   });
+});
+
+test("Labels refuses requests addressed to another host name or port", async () => {
+  await withLabels(async (port) => {
+    for (const host of ["evil.example", `evil.example:${port}`, "127.0.0.1:1", `127.0.0.1.evil.example:${port}`]) {
+      const res = await request(port, { path: "/api/labels", headers: { host } });
+      assert.equal(res.status, 403, host);
+      assert.equal(res.body.error, "host_not_allowed");
+    }
+    for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]) {
+      assert.equal((await request(port, { path: "/api/labels", headers: { host } })).status, 200, host);
+    }
+  });
+});
+
+test("printer checks refuse other websites", async () => {
+  await withLabels(async (port) => {
+    const foreign = await request(port, { path: "/api/printer", headers: { origin: "https://evil.example" } });
+    assert.equal(foreign.status, 403);
+    const noCors = await request(port, { path: "/api/printer", headers: { "sec-fetch-site": "cross-site" } });
+    assert.equal(noCors.status, 403);
+  });
+});
+
+test("printer checks share one probe and reuse its answer briefly", async () => {
+  let runs = 0;
+  let clock = 0;
+  let release;
+  const probe = sharedProbe(
+    () => {
+      runs += 1;
+      return new Promise((resolve) => (release = () => resolve(runs)));
+    },
+    2_000,
+    () => clock,
+  );
+  const waiting = [probe(), probe(), probe()];
+  await Promise.resolve();
+  release();
+  assert.deepEqual(await Promise.all(waiting), [1, 1, 1]);
+  clock = 1_999;
+  assert.equal(await probe(), 1);
+  clock = 2_000;
+  const next = probe();
+  await Promise.resolve();
+  release();
+  assert.equal(await next, 2);
+
+  let fails = 0;
+  const failing = sharedProbe(async () => {
+    fails += 1;
+    throw new Error("no printer");
+  });
+  await assert.rejects(failing());
+  await assert.rejects(failing());
+  assert.equal(fails, 2, "a failure is not kept");
+});
+
+test("the Labels page cannot be framed", async () => {
+  await withLabels(async (port) => {
+    const page = await request(port, { path: "/" });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers["x-frame-options"], "DENY");
+    assert.equal(page.headers["content-security-policy"], "frame-ancestors 'none'");
+  });
+});
+
+test("a malformed request address gets a 400 and Labels keeps running", async () => {
+  await withLabels(async (port) => {
+    const bad = await request(port, { path: "//" });
+    assert.equal(bad.status, 400);
+    const broken = await request(port, { path: "/%E0%A4%A" });
+    assert.equal(broken.status, 400);
+    const page = await request(port, { path: "/" });
+    assert.equal(page.status, 200);
+  });
+});
+
+test("another program's page on this computer is refused", async () => {
+  await withLabels(async (port) => {
+    const read = (origin) => request(port, { path: "/api/labels", headers: { origin } });
+    assert.equal((await read("http://localhost:1")).status, 403);
+    assert.equal((await read("http://127.0.0.1")).status, 403);
+    assert.equal((await read(`http://localhost:${port}`)).status, 200);
+  });
+});
+
+test("Labels proves itself to Desk, not to a website", () => {
+  const nonce = "ab".repeat(16);
+  const socket = { localAddress: "127.0.0.1", localPort: 8080 };
+  const secret = "0123456789abcdef".repeat(4);
+  assert.equal(
+    labelsProof(nonce, socket, secret).proof,
+    "797d5ebf8dfa8734ed3e17413a3c9e8f464081068c1a6d018c27bf3a501fad8c",
+  );
+  assert.equal(labelsProof(nonce, { ...socket, localPort: 8081 }, secret).proof.startsWith("797d"), false);
+  assert.equal(labelsProof("x", socket, secret), null);
+  assert.equal(labelsProof(nonce, socket, ""), null);
+  assert.equal(corsAllowed(DESK, "GET", "/api/prove", new URLSearchParams()), true);
+  assert.equal(corsAllowed(SHOP, "GET", "/api/prove", new URLSearchParams()), false);
 });

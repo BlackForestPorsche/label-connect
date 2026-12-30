@@ -29,6 +29,13 @@ test("isLocalClient accepts loopback IPv4/IPv6", () => {
   assert.equal(isLocalClient(fakeReq({ remoteAddress: "::ffff:127.0.0.1", host: "127.0.0.1" })), true);
 });
 
+test("isLocalClient needs a loopback Host as well as a loopback client", () => {
+  assert.equal(isLocalClient(fakeReq({ remoteAddress: "::1", host: "[::1]:8080" })), true);
+  assert.equal(isLocalClient(fakeReq({ remoteAddress: "127.0.0.1", host: "evil.example:8080" })), false);
+  assert.equal(isLocalClient(fakeReq({ remoteAddress: "127.0.0.1" })), false);
+  assert.equal(isLocalClient(fakeReq({ remoteAddress: "", host: "127.0.0.1:8080" })), false);
+});
+
 test("isLocalClient rejects LAN clients", () => {
   assert.equal(isLocalClient(fakeReq({ remoteAddress: "192.168.1.50", host: "192.168.1.50:8080" })), false);
   assert.equal(isLocalClient(fakeReq({ remoteAddress: "10.0.0.8", host: "labels.local" })), false);

@@ -76,8 +76,10 @@
     OFFERED.add(captureId);
     removeOffer();
 
+    // Closed shadow root: AllData page scripts cannot find or press these buttons.
+    const host = document.createElement("div");
+    host.id = "bf-desk-send-to-tablet";
     const el = document.createElement("div");
-    el.id = "bf-desk-send-to-tablet";
     el.setAttribute("role", "dialog");
     Object.assign(el.style, {
       position: "fixed",
@@ -136,7 +138,8 @@
       color: "#f4f1ea",
     });
 
-    send.addEventListener("click", () => {
+    send.addEventListener("click", (event) => {
+      if (event.isTrusted !== true) return;
       send.disabled = true;
       send.textContent = "Sending…";
       runtime.runtime
@@ -155,7 +158,8 @@
           toast("Could not send to tablet", "error");
         });
     });
-    dismiss.addEventListener("click", () => {
+    dismiss.addEventListener("click", (event) => {
+      if (event.isTrusted !== true) return;
       removeOffer();
       try {
         void runtime.runtime.sendMessage({ type: "ro-pdf-dismiss", captureId });
@@ -167,8 +171,9 @@
     row.appendChild(send);
     row.appendChild(dismiss);
     el.appendChild(row);
-    document.documentElement.appendChild(el);
-    offerEl = el;
+    host.attachShadow({ mode: "closed" }).appendChild(el);
+    document.documentElement.appendChild(host);
+    offerEl = host;
   }
 
   function scanResources() {

@@ -35,6 +35,7 @@
     lastPathname = "";
   }
   let lastReportedSiteLockAt = 0;
+  let lastReportExplicit = false;
   /** True once this document's own from-gate call saw a shop cookie. */
   let pageGateOk = false;
   let pagePullTimer = 0;
@@ -210,15 +211,22 @@
     }
   }
 
-  function reportSiteLock() {
+  /**
+   * `explicit` only when the page itself sent the Lock request: someone pressed Lock. Desk acts
+   * on that at once. A lock worked out from navigation or a reply can be the bounce of a fresh
+   * sign-in, so Desk still ignores it right after an unlock.
+   */
+  function reportSiteLock(explicit = false) {
     pageGateOk = false;
     const now = Date.now();
-    // Soft-nav + fetch can both fire; debounce so Tools gets one DELETE.
-    if (now - lastReportedSiteLockAt < 800) return;
+    // Soft-nav + fetch can both fire; debounce so Tools gets one DELETE. An inferred report
+    // must not swallow the real one.
+    if (now - lastReportedSiteLockAt < 800 && (lastReportExplicit || !explicit)) return;
     lastReportedSiteLockAt = now;
+    lastReportExplicit = explicit;
     if (!runtime?.runtime?.sendMessage) return;
     try {
-      runtime.runtime.sendMessage({ type: "site-lock" }).catch(() => {});
+      runtime.runtime.sendMessage({ type: "site-lock", explicit }).catch(() => {});
     } catch {
       // ignore
     }
@@ -265,6 +273,8 @@
    * PIN unlock or handoff. Asking here is the truth for "is this tab signed in?"
    */
   async function pageFromGate() {
+    // Desk drops the session if someone locks between this moment and the answer.
+    const requestedAt = Date.now();
     try {
       const response = await originalFetch(`${location.origin}${FROM_GATE_PATH}`, {
         method: "POST",
@@ -282,6 +292,7 @@
         expiresAt: String(data.expiresAt || data.widgetExpiresAt || ""),
         person: data.person ? String(data.person) : "",
         source: "shop-site",
+        requestedAt,
       };
     } catch {
       return null;
@@ -410,13 +421,14 @@
     try {
       // Fire site-lock BEFORE await — /unlock navigation must not beat Tools DELETE.
       if (looksLikeLock(url, method, bodyText(init.body))) {
-        reportSiteLock();
+        reportSiteLock(true);
       } else {
         noteServerFnPost(url, method);
       }
     } catch {
       // ignore
     }
+    const requestedAt = Date.now();
     const response = await originalFetch(...args);
     try {
       const clone = response.clone();
@@ -431,7 +443,7 @@
               // ignore
             }
             const session = extractUnlock(text);
-            if (session) publish(session);
+            if (session) publish({ ...session, requestedAt });
             else if (looksLikeShopUnlock(url, text)) schedulePagePull(true);
             // Bare {ok:true} on known lock URL (Tools preload parity / #67).
             if (
@@ -461,20 +473,21 @@
   XMLHttpRequest.prototype.send = function sendPatched(...args) {
     try {
       if (looksLikeLock(this.__bfUrl, this.__bfMethod, args[0])) {
-        reportSiteLock();
+        reportSiteLock(true);
       } else {
         noteServerFnPost(this.__bfUrl, this.__bfMethod);
       }
     } catch {
       // ignore
     }
+    const requestedAt = Date.now();
     this.addEventListener("load", function onLoad() {
       try {
         if (looksLikeLockResponse(this.__bfUrl, this.__bfMethod, this.responseText)) {
           reportSiteLock();
         }
         const session = extractUnlock(this.responseText);
-        if (session) publish(session);
+        if (session) publish({ ...session, requestedAt });
         else if (looksLikeShopUnlock(this.__bfUrl, this.responseText)) schedulePagePull(true);
       } catch {
         // ignore

@@ -1,11 +1,9 @@
-import { deskExtensionOrigins, isDeskExtensionOrigin as pinnedDeskOrigin } from "./desk-origins.mjs";
+import { isDeskExtensionOrigin } from "./desk-origins.mjs";
 
 export const SHOP_ORIGINS = new Set(["https://shop.blackforestautomotive.com"]);
 
 /** Installed Desk only. Random chrome-extension:// or moz-extension:// origins stay untrusted. */
-export function isDeskExtensionOrigin(origin, deskOrigins = deskExtensionOrigins()) {
-  return pinnedDeskOrigin(origin, deskOrigins);
-}
+export { isDeskExtensionOrigin };
 
 /** Labels editor served by this process on loopback. */
 export function isLoopbackPageOrigin(origin) {
@@ -17,6 +15,11 @@ export function isLoopbackPageOrigin(origin) {
   } catch {
     return false;
   }
+}
+
+/** A page of another program on this computer: same loopback names, another port. */
+export function isOtherLocalPage(origin, port) {
+  return isLoopbackPageOrigin(origin) && Number(new URL(origin).port || 80) !== Number(port);
 }
 
 function writePath(pathname) {
@@ -36,23 +39,10 @@ function writePath(pathname) {
  * Live Create RO print is the installed Desk origin only. Print and other
  * writes need a trusted Origin. A missing Origin is refused.
  */
-export function corsAllowed(
-  origin,
-  method,
-  pathname,
-  query,
-  deskOrigins = deskExtensionOrigins(),
-) {
+export function corsAllowed(origin, method, pathname, query, deskOrigins) {
   const read = method === "GET" || method === "OPTIONS";
   const write = method === "POST" || method === "PUT" || method === "OPTIONS";
   const value = String(origin || "").trim();
-
-  if (isDeskExtensionOrigin(value, deskOrigins)) {
-    if (pathname === "/api/print-ro") return write;
-    if (pathname === "/api/printer") return read;
-    if (pathname === "/api/update-desk-extension") return write;
-    return false;
-  }
 
   if (isLoopbackPageOrigin(value)) {
     if (pathname === "/api/printer" || pathname === "/api/qr") return read;
@@ -62,23 +52,25 @@ export function corsAllowed(
     return false;
   }
 
-  if (!SHOP_ORIGINS.has(value)) return false;
-  if (pathname === "/api/printer") return method === "GET" || method === "OPTIONS";
-  if (pathname === "/api/print-ro") {
-    const dry = query.get("dryRun") === "1" || query.get("dryRun") === "true";
-    return dry && (method === "POST" || method === "OPTIONS");
+  if (SHOP_ORIGINS.has(value)) {
+    if (pathname === "/api/printer") return read;
+    if (pathname === "/api/print-ro") {
+      const dry = query.get("dryRun") === "1" || query.get("dryRun") === "true";
+      return dry && (method === "POST" || method === "OPTIONS");
+    }
+    return false;
   }
-  return false;
+
+  // Last: finding the installed Desk reads browser profiles, so rule out the path and method first.
+  const deskPath =
+    pathname === "/api/printer" || pathname === "/api/prove"
+      ? read
+      : (pathname === "/api/print-ro" || pathname === "/api/update-desk-extension") && write;
+  return deskPath && isDeskExtensionOrigin(value, deskOrigins);
 }
 
 /** Print and other writes refuse a caller that sent no Origin. */
-export function writeOriginAllowed(
-  origin,
-  method,
-  pathname,
-  query,
-  deskOrigins = deskExtensionOrigins(),
-) {
+export function writeOriginAllowed(origin, method, pathname, query, deskOrigins) {
   if (!writePath(pathname)) return true;
   if (method !== "POST" && method !== "PUT") return true;
   const value = String(origin || "").trim();

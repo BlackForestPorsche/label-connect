@@ -28,7 +28,13 @@
   /** In-memory PDF captures keyed by captureId — PTEMP.PDF is short-lived. */
   const pdfCaptures = new Map();
   const PDF_CAPTURE_TTL_MS = 10 * 60 * 1000;
-  let lastRoFields = { roNumber: "", lastName: "", model: "", year: "" };
+  /**
+   * Last repair order seen in each tab, so a PDF is never labelled from another tab. Kept in
+   * storage.session: the background page sleeps, and tab ids mean nothing after a restart.
+   */
+  const RO_TABS_KEY = "deskRoFieldsByTab";
+  const RO_TABS_MAX = 30;
+  const roFieldsByTab = new Map();
 
   // Chromium MV3 service worker: pull shared helpers.
   if (typeof importScripts === "function") {
@@ -39,20 +45,23 @@
     }
   }
 
-  try {
-    void runtime.storage.local.get(["deskLastRoFields"]).then((stored) => {
-      const fields = stored && stored.deskLastRoFields;
-      if (fields && typeof fields === "object") {
-        lastRoFields = {
-          roNumber: String(fields.roNumber || "").trim(),
-          lastName: String(fields.lastName || "").trim(),
-          model: String(fields.model || "").trim(),
-          year: String(fields.year || "").trim(),
-        };
-      }
-    });
-  } catch {
-    // storage optional at boot
+  const roTabsReady = (async () => {
+    try {
+      // Older Desks kept one set of customer fields for every tab, on disk.
+      void runtime.storage.local.remove?.(["deskLastRoFields"])?.catch?.(() => {});
+      const stored = await runtime.storage.session?.get?.([RO_TABS_KEY]);
+      for (const [tabId, fields] of (stored && stored[RO_TABS_KEY]) || []) roFieldsByTab.set(tabId, fields);
+    } catch {
+      // memory only
+    }
+  })();
+
+  function saveRoTabs() {
+    try {
+      void runtime.storage.session?.set?.({ [RO_TABS_KEY]: [...roFieldsByTab] })?.catch?.(() => {});
+    } catch {
+      // memory only
+    }
   }
 
   async function labelsBaseUrl() {
@@ -83,7 +92,9 @@
     const base = await labelsBaseUrl();
     let response;
     try {
-      response = await fetch(`${base}/api/print-ro`, {
+      const target = await globalThis.AllDataRoLabels.labelsTarget(base);
+      if (target.error) return { error: target.error };
+      response = await fetch(`${target.base}/api/print-ro`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
@@ -135,6 +146,62 @@
     return digits.length >= 10 && digits.length <= 15 && /^[+\d\s().-]+$/.test(String(value || "").trim());
   }
 
+  // Same rules as scrape.js; this is the last check before anything leaves the PC.
+  const PHONE_LABEL = "(?:\\b(?:phone|cell|mobile|tel|home|work|fax)\\b[.:#\\s]*)?";
+  const PHONE_EXT = "(?:\\s*(?:x|ext\\.?)\\s*\\d{1,6}\\b)?";
+  /** Ten or more digits with only phone punctuation between them, or glued to a word. */
+  const PHONE_RUN_RE = new RegExp(
+    `${PHONE_LABEL}(?:(?<![A-Za-z0-9])\\+?\\(?\\d(?:[\\s().\\-\\/]*\\d){9,}|\\d{10,}|(?<=[A-Za-z])\\d{3}[.\\-]\\d{3}[.\\-]\\d{4})${PHONE_EXT}`,
+    "gi",
+  );
+  /** A car line can be all numbers ("1999 911 996 3400"), so there only real phone groupings go. */
+  const CAR_PHONE_RE = new RegExp(
+    `${PHONE_LABEL}(?:\\+\\d(?:[\\s().\\-]*\\d){9,14}|(?<!\\d)(?:\\d{10,15}|(?:1[\\s.\\-]*)?\\(?(?!\\d11)[2-9]\\d{2}\\)?[\\s.\\-]*\\d{3}[\\s.\\-]*\\d{4}))(?!\\d)${PHONE_EXT}`,
+    "gi",
+  );
+  const EMAIL_RE = /(?:\be-?mail\b[:\s]*)?[^\s<>()[\],;:"]+@[^\s<>()[\],;:"]+/gi;
+
+  /** Take phone numbers and email addresses out of a longer value; keep the rest. */
+  function stripContact(value, phoneRe = PHONE_RUN_RE) {
+    const text = String(value || "").replace(/\s+/g, " ").trim();
+    const kept = text.replace(EMAIL_RE, " ").replace(phoneRe, " ");
+    if (kept === text) return text;
+    const paired = kept.split("(").length === kept.split(")").length;
+    return kept
+      .replace(paired ? /[(<[]\s*[)>\]]/g : /[()<>]/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s,;:|\/<>-]+|[\s,;:|\/<>-]+$/g, "");
+  }
+
+  /**
+   * What each listener field may look like. The page text is not ours: anything else in a
+   * field (markup, sentences, links) is dropped, so it cannot reach the automation as
+   * instructions. No list of makes: an unusual car is still a car.
+   */
+  const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'\u2019"&()\/-]{0,59}$/u;
+  const DWIGHT_FORMATS = {
+    ro: /^(?=.*\d)[A-Za-z0-9][A-Za-z0-9-]{0,23}$/,
+    // Cars before 1981 have a VIN shorter than 17.
+    vin: /^[A-HJ-NPR-Z0-9]{6,17}$/i,
+    plate: /^[A-Za-z0-9][A-Za-z0-9 .-]{0,11}$/,
+    customer: NAME_RE,
+    tech: NAME_RE,
+    car: /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .,'\u2019"&()\/+#:!*-]{0,79}$/u,
+  };
+
+  /** One listener field, or "" when it must not be sent. */
+  function dwightValue(key, raw) {
+    const text = String(raw || "")
+      .replace(/\p{Cf}+/gu, "")
+      .replace(/[\p{Cc}\s]+/gu, " ")
+      .trim();
+    const exact = key === "ro" || key === "vin";
+    let value = exact ? text : stripContact(text, key === "car" ? CAR_PHONE_RE : PHONE_RUN_RE);
+    if (exact && looksLikePhone(value)) return "";
+    if (key === "car") value = value.slice(0, 80).trim();
+    return DWIGHT_FORMATS[key].test(value) ? value : "";
+  }
+
   /**
    * Tell the listener about a Desk read of AllData.
    * Never throws. A missing key skips the POST. Missing fields are omitted.
@@ -150,9 +217,8 @@
       const body = { event };
       for (const key of DWIGHT_FIELDS) {
         const raw = src[key] != null ? src[key] : key === "ro" ? message?.ro : "";
-        const value = String(raw || "").replace(/\s+/g, " ").trim();
-        if (!value || value.includes("@") || looksLikePhone(value)) continue;
-        body[key] = value.slice(0, 80);
+        const value = dwightValue(key, raw);
+        if (value) body[key] = value;
       }
       let status = 0;
       try {
@@ -730,20 +796,56 @@
     return typeof url === "string" && SHOP_HOST_RE.test(url);
   }
 
-  function rememberRoFields(fields) {
+  function roFieldsFrom(fields) {
     const src = fields && typeof fields === "object" ? fields : {};
-    const next = {
-      roNumber: String(src.roNumber || src.ro || lastRoFields.roNumber || "").trim(),
-      lastName: String(src.lastName || src.customer || lastRoFields.lastName || "").trim(),
-      model: String(src.model || src.car || lastRoFields.model || "").trim(),
-      year: String(src.year || lastRoFields.year || "").trim(),
+    return {
+      roNumber: String(src.roNumber || src.ro || "").trim(),
+      lastName: String(src.lastName || src.customer || "").trim(),
+      model: String(src.model || src.car || "").trim(),
+      year: String(src.year || "").trim(),
     };
-    lastRoFields = next;
-    try {
-      void runtime.storage.local.set({ deskLastRoFields: next });
-    } catch {
-      // optional
-    }
+  }
+
+  /** Fill the blanks in `fields` from an earlier read of the same order. */
+  function fillRoFields(fields, earlier) {
+    const out = { ...fields };
+    for (const key of Object.keys(out)) out[key] = out[key] || earlier[key] || "";
+    return out;
+  }
+
+  const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+  async function rememberRoFields(fields, sender) {
+    const tabId = sender?.tab?.id;
+    const next = roFieldsFrom(fields);
+    // A read with neither number nor name does not say which order it is.
+    if (tabId == null || (!next.roNumber && !next.lastName)) return;
+    await roTabsReady;
+    const earlier = roFieldsByTab.get(tabId);
+    const sameOrder =
+      earlier &&
+      (next.roNumber && earlier.roNumber
+        ? next.roNumber === earlier.roNumber
+        : Boolean(next.lastName) && sameName(next.lastName, earlier.lastName));
+    roFieldsByTab.delete(tabId);
+    roFieldsByTab.set(tabId, sameOrder ? fillRoFields(next, earlier) : next);
+    while (roFieldsByTab.size > RO_TABS_MAX) roFieldsByTab.delete(roFieldsByTab.keys().next().value);
+    saveRoTabs();
+  }
+
+  /**
+   * Fields for one captured PDF. Blanks come from the PDF's own tab, or from the tab that
+   * opened it, and only when that is the same order. Otherwise they stay blank.
+   */
+  async function roFieldsForPdf(message, sender) {
+    const own = roFieldsFrom(message?.fields);
+    await roTabsReady;
+    const earlier = roFieldsByTab.get(sender?.tab?.id) || roFieldsByTab.get(sender?.tab?.openerTabId);
+    if (!earlier) return own;
+    const sameOrder = own.roNumber
+      ? own.roNumber === earlier.roNumber
+      : !own.lastName || sameName(own.lastName, earlier.lastName);
+    return sameOrder ? fillRoFields(own, earlier) : own;
   }
 
   function bytesToBase64(bytes) {
@@ -812,7 +914,9 @@
     if (!url || !/WorkFile\.ashx/i.test(url) || !/[?&]name=[^&]*\.PDF/i.test(url)) {
       return { ok: false, error: "Not an AllData repair-order PDF." };
     }
-    rememberRoFields(message?.fields);
+    // Before the download: the tab may move to another order while the PDF loads.
+    const fields = await roFieldsForPdf(message, sender);
+    void rememberRoFields(message?.fields, sender);
     let response;
     try {
       response = await fetch(url, { method: "GET", credentials: "include", cache: "no-store" });
@@ -832,12 +936,6 @@
       return { ok: false, error: "AllData response was not a PDF." };
     }
     const captureId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const fields = {
-      roNumber: lastRoFields.roNumber,
-      lastName: lastRoFields.lastName,
-      model: lastRoFields.model,
-      year: lastRoFields.year,
-    };
     pdfCaptures.set(captureId, {
       at: Date.now(),
       url,
@@ -929,12 +1027,12 @@
       return false;
     }
     if (message.type === "dwight-nudge" || message.type === "dwight-create-ro") {
-      if (message.fields) rememberRoFields(message.fields);
+      void rememberRoFields(message.fields, sender);
       nudgeDwight(message).then(sendResponse);
       return true;
     }
     if (message.type === "follow-ro") {
-      if (message.fields) rememberRoFields(message.fields);
+      void rememberRoFields(message.fields, sender);
       // Fire-and-forget for the page; still answer so tests can await.
       nudgeFollow(message).then(sendResponse);
       return true;
@@ -996,6 +1094,7 @@
           person: payload.person,
           source: payload.source || "shop-site",
           publishToTools: true,
+          requestedAt: payload.requestedAt,
         })
         .then(sendResponse);
       return true;
@@ -1029,7 +1128,10 @@
         return false;
       }
       // Website lock → clear Firefox gate + DELETE + POST /v1/lock (remint-safe).
-      api.syncSiteLockToTools({ reloadShopTabs: false }).then(sendResponse);
+      // Someone pressed Lock: that wins even right after an unlock.
+      api
+        .syncSiteLockToTools({ reloadShopTabs: false, force: message.explicit === true })
+        .then(sendResponse);
       return true;
     }
     if (message.type === "site-unlock-page") {
@@ -1153,6 +1255,15 @@
     }
   }
 
+  if (runtime.tabs?.onRemoved?.addListener) {
+    try {
+      runtime.tabs.onRemoved.addListener((tabId) => {
+        if (roFieldsByTab.delete(tabId)) saveRoTabs();
+      });
+    } catch {
+    }
+  }
+
   if (runtime.tabs?.onUpdated?.addListener) {
     try {
       runtime.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
@@ -1188,6 +1299,7 @@
         }
         if (gateRemovalTimer) clearTimeout(gateRemovalTimer);
         const removalInfo = { cause: changeInfo.cause, expirationDate: cookie.expirationDate };
+        globalThis.AllDataRoLabels?.noteGateCookieRemoved?.(removalInfo);
         gateRemovalTimer = setTimeout(() => {
           gateRemovalTimer = null;
           const api = globalThis.AllDataRoLabels;

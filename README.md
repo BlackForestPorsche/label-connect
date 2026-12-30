@@ -11,6 +11,8 @@ From **shop-desktop 1.5.11+**, Black Forest Tools **owns** the Labels HTTP serve
 
 Desktop label bench for the DYMO LabelWriter 550. Prints to the CUPS queue **LabelWriter550** on Linux, or the Windows LabelWriter/DYMO printer via PrintTo.
 
+**0.1.65** - Security fixes: faked clicks in AllData are ignored, the SSF page cannot read the On the Lot names, a lock clears them, contact details stay out of listener posts, a repair-order PDF keeps its own customer, and a late sign-in cannot undo a lock. The Labels server answers loopback names only and cannot be framed. Desk can check that Tools and Labels are the real programs, and still talks to desks that have not updated.
+
 **0.1.64** - Desk reads the machine-local Tools bridge secret through native messaging and sends `X-Blackforest-Bridge-Secret` on `:8788` session, lock, follow, and person-settings calls. Create RO print stays on Labels `:8080`.
 
 **0.1.62** - Firefox shop home bounce: page-jar from-gate before home handoff so signed-in Tools home is not treated as a PIN pad; leaveUnlock no longer reloads Parts every empty-gate heal; BRIDGE_SYNC will not navigate Cap'n's focused home to handoff.

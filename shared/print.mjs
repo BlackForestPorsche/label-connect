@@ -24,6 +24,23 @@ export function printArgs(pageKey, pdfPath) {
   return ["-d", QUEUE, "-o", `PageSize=${key}`, "-o", "PrintQuality=Graphics", "-n", "1", pdfPath];
 }
 
+/** The editor draws at 300 dpi; the largest label is under 2 million pixels. */
+const MAX_LABEL_PIXELS = 20_000_000;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Read the declared size before decoding: a tiny file can claim a huge image. */
+function checkPngSize(png) {
+  const head = Buffer.from(png.subarray(0, 24));
+  const isPng =
+    head.length === 24 &&
+    head.subarray(0, 8).equals(PNG_SIGNATURE) &&
+    head.toString("latin1", 12, 16) === "IHDR";
+  if (!isPng) throw new Error("That label is not a PNG image.");
+  const width = head.readUInt32BE(16);
+  const height = head.readUInt32BE(20);
+  if (!width || !height || width * height > MAX_LABEL_PIXELS) throw new Error("That label image is too large.");
+}
+
 export async function pngToPdf(png, widthPt, heightPt, copies) {
   const count = Math.min(20, Math.max(1, Math.round(Number(copies) || 1)));
   const width = Number(widthPt);
@@ -31,6 +48,7 @@ export async function pngToPdf(png, widthPt, heightPt, copies) {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 18 || height < 18 || width > 800 || height > 8000) {
     throw new Error("That label size is off.");
   }
+  checkPngSize(png);
   const doc = await PDFDocument.create();
   const image = await doc.embedPng(png);
   for (let i = 0; i < count; i += 1) {

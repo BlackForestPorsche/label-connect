@@ -808,8 +808,35 @@
     return "";
   }
 
-  function withoutContact(value) {
+  // The same rules run again in background.js nudgeDwight, right before anything is sent.
+  const PHONE_LABEL = "(?:\\b(?:phone|cell|mobile|tel|home|work|fax)\\b[.:#\\s]*)?";
+  const PHONE_EXT = "(?:\\s*(?:x|ext\\.?)\\s*\\d{1,6}\\b)?";
+  /** Ten or more digits with only phone punctuation between them, or glued to a word. */
+  const PHONE_RUN_RE = new RegExp(
+    `${PHONE_LABEL}(?:(?<![A-Za-z0-9])\\+?\\(?\\d(?:[\\s().\\-\\/]*\\d){9,}|\\d{10,}|(?<=[A-Za-z])\\d{3}[.\\-]\\d{3}[.\\-]\\d{4})${PHONE_EXT}`,
+    "gi",
+  );
+  /** A car line can be all numbers ("1999 911 996 3400"), so there only real phone groupings go. */
+  const CAR_PHONE_RE = new RegExp(
+    `${PHONE_LABEL}(?:\\+\\d(?:[\\s().\\-]*\\d){9,14}|(?<!\\d)(?:\\d{10,15}|(?:1[\\s.\\-]*)?\\(?(?!\\d11)[2-9]\\d{2}\\)?[\\s.\\-]*\\d{3}[\\s.\\-]*\\d{4}))(?!\\d)${PHONE_EXT}`,
+    "gi",
+  );
+  const EMAIL_RE = /(?:\be-?mail\b[:\s]*)?[^\s<>()[\],;:"]+@[^\s<>()[\],;:"]+/gi;
+
+  /** Take phone numbers and email addresses out of a longer value; keep the rest. */
+  function stripContact(value, phoneRe = PHONE_RUN_RE) {
     const text = String(value || "").replace(/\s+/g, " ").trim();
+    const kept = text.replace(EMAIL_RE, " ").replace(phoneRe, " ");
+    if (kept === text) return text;
+    const paired = kept.split("(").length === kept.split(")").length;
+    return kept
+      .replace(paired ? /[(<[]\s*[)>\]]/g : /[()<>]/g, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s,;:|\/<>-]+|[\s,;:|\/<>-]+$/g, "");
+  }
+
+  function withoutContact(value) {
+    const text = stripContact(value);
     if (!text || isContactValue(text)) return "";
     return text;
   }
@@ -824,11 +851,15 @@
     const customer = withoutContact(
       readExactField(doc, /^\s*(customer(\s*name)?)\s*$/i) || lastName,
     );
-    const car = [year, make, model, submodel].map((part) => String(part || "").trim()).filter(Boolean).join(" ");
+    const car = stripContact(
+      [year, make, model, submodel].map((part) => String(part || "").trim()).filter(Boolean).join(" "),
+      CAR_PHONE_RE,
+    );
     const plate = withoutContact(
       readExactField(doc, /^\s*(license\s*plate|licence\s*plate|lic\.?\s*plate|plate|tag)\s*(?:#|no\.?|number)?\s*$/i),
     );
-    const vin = withoutContact(readExactField(doc, /^\s*vin\s*(?:#|number)?\s*$/i));
+    const vinText = readExactField(doc, /^\s*vin\s*(?:#|number)?\s*$/i);
+    const vin = isContactValue(vinText) ? "" : vinText.replace(/\s+/g, " ");
     const tech = withoutContact(
       readExactField(doc, /^\s*(tech(?:nician)?|service\s*tech(?:nician)?)\s*$/i),
     );

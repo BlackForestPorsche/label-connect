@@ -155,3 +155,18 @@ test("scrape: RO numbers keep working in every shape the page shows them", () =>
   assert.equal(withRo(`<p>Saved as RO# J1001.</p>`), "J1001");
   assert.equal(withRo(`<div class="row"><label for="ro">R/O</label><input id="ro" value="Robert"></div>`), "");
 });
+
+test("scrape: a phone number or email beside the customer, plate or tech is not read with it", () => {
+  const row = (label, value) => `<div class="form-row"><span>${label}</span><span>${value}</span></div>`;
+  const fields = scrapeHtml(
+    row("Customer", "J. Whatcott 801-555-1212") +
+      row("License plate", "ABC1234 8015551212") +
+      row("Tech", "Logan shop@example.com") +
+      row("Year", "1999") +
+      row("Model", "911"),
+  );
+  assert.equal(fields.customer, "J. Whatcott");
+  assert.equal(fields.plate, "ABC1234");
+  assert.equal(fields.tech, "Logan");
+  assert.match(fields.car, /^1999 911/);
+});

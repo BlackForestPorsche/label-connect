@@ -45,8 +45,23 @@ if [[ ! -d "$ROOT/node_modules" ]]; then
   fi
 fi
 
+# Every socket that can answer 127.0.0.1:$PORT must belong to this user. Another account on
+# this PC could hold the port and show a fake Labels page.
+port_is_ours() {
+  # tcp6 is missing when IPv6 is off; pipefail must not read that as "not ours".
+  { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true; } | awk -v port="$(printf '%04X' "$PORT")" -v me="$(id -u)" '
+    $4 == "0A" {
+      n = split($2, at, ":")
+      if (n != 2 || at[2] != port) next
+      if (at[1] !~ /^(0100007F|0+|0000000000000000FFFF00000100007F)$/) next
+      if ($8 == me) ours = 1; else other = 1
+    }
+    END { exit !(ours && !other) }
+  '
+}
+
 server_up() {
-  curl -fsS --max-time 1 "$URL" >/dev/null 2>&1
+  curl -fsS --max-time 1 "$URL" >/dev/null 2>&1 && port_is_ours
 }
 
 start_server() {

@@ -466,15 +466,32 @@ test("SSF checkout offers the On the Lot dropdown and fills Order reference", as
   const page = await ctx.newPage();
   await page.goto("https://www.ssfautoparts.com/checkout");
   await page.waitForSelector("#bf-ssf-lot-names", { timeout: 15_000 });
-  const select = page.locator("#bf-ssf-lot-names select");
-  await until(async () => (await select.locator("option").count()) > 1, { what: "lot options" });
-  const options = await select.locator("option").allTextContents();
+  // The names sit in a closed shadow root: the page sees nothing, DevTools can.
+  assert.equal(await page.locator("option").count(), 0);
+  assert.equal(await page.evaluate(() => document.getElementById("bf-ssf-lot-names").shadowRoot), null);
+  const cdp = await page.context().newCDPSession(page);
+  const inPicker = async (tag) => {
+    const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    const found = [];
+    const walk = (node) => {
+      if (node.localName === tag) found.push(node);
+      for (const child of [...(node.shadowRoots || []), ...(node.children || [])]) walk(child);
+    };
+    walk(root);
+    return found;
+  };
+  const optionTexts = async () =>
+    (await inPicker("option")).map((node) => (node.children || []).map((child) => child.nodeValue || "").join(""));
+  await until(async () => (await optionTexts()).length > 1, { what: "lot options" });
+  const options = await optionTexts();
   assert.ok(options.includes("Whatcott"), options.join(","));
   assert.ok(options.includes("Baker"));
   assert.ok(options.includes("Chen"));
   assert.ok(!options.some((o) => /no name/i.test(o)));
-  await select.selectOption({ label: "Baker" });
-  assert.equal(await page.inputValue("#po"), "Baker");
+  const [select] = await inPicker("select");
+  await cdp.send("DOM.focus", { nodeId: select.nodeId });
+  await page.keyboard.type("Baker");
+  await until(async () => (await page.inputValue("#po")) === "Baker", { what: "order reference filled" });
   await page.close();
 });
 

@@ -138,7 +138,8 @@ function chromiumProfileDirs(userDataDir) {
 
 function chromiumDeskIdsFromProfile(profileDir, knownDirs) {
   const ids = [];
-  const known = new Set(knownDirs.map((dir) => path.resolve(dir)));
+  const sameCase = (dir) => (process.platform === "win32" ? path.resolve(dir).toLowerCase() : path.resolve(dir));
+  const known = new Set(knownDirs.map(sameCase));
   for (const file of ["Preferences", "Secure Preferences"]) {
     const prefs = readJsonFile(path.join(profileDir, file));
     const settings = prefs && prefs.extensions && prefs.extensions.settings;
@@ -152,8 +153,10 @@ function chromiumDeskIdsFromProfile(profileDir, knownDirs) {
       if (info.state === 0) {
         continue;
       }
+      // Keep the name match until every Chrome/Edge desk is known to load Desk
+      // from a standard folder (decision D252). Folder and Web Store id still count.
       const manifestName = info.manifest && info.manifest.name;
-      const extensionPath = info.path ? path.resolve(String(info.path)) : "";
+      const extensionPath = info.path ? sameCase(String(info.path)) : "";
       if (
         id === DESK_CHROME_WEBSTORE_ID ||
         manifestName === DESK_EXTENSION_NAME ||
@@ -195,7 +198,33 @@ export function deskExtensionOrigins(
   return origins;
 }
 
-export function isDeskExtensionOrigin(origin, deskOrigins = deskExtensionOrigins()) {
+/**
+ * Membership check that re-reads the browser profiles at most every `keepMs`. An extension
+ * that is not in the list triggers an early re-read, at most once per `missMs`, so a Desk
+ * installed a moment ago works at once. Any other origin never touches the disk.
+ */
+export function cachedDeskOriginCheck({
+  read = deskExtensionOrigins,
+  now = () => performance.now(),
+  keepMs = 10_000,
+  missMs = 1_000,
+} = {}) {
+  let origins = null;
+  let readAt = 0;
+  return (value) => {
+    if (!/^(?:chrome|moz)-extension:\/\//.test(value)) return false;
+    const age = now() - readAt;
+    if (!origins || age >= keepMs || (age >= missMs && !origins.has(value))) {
+      origins = read();
+      readAt = now();
+    }
+    return origins.has(value);
+  };
+}
+
+const installedDesk = cachedDeskOriginCheck();
+
+export function isDeskExtensionOrigin(origin, deskOrigins) {
   const value = String(origin || "").trim();
-  return Boolean(value) && deskOrigins.has(value);
+  return deskOrigins ? deskOrigins.has(value) : installedDesk(value);
 }

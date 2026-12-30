@@ -122,7 +122,7 @@ test("Create R/O prints one label and tells the listener; Close, Cancel and esti
   await ext(`await browser.storage.local.set({ dwightCreateRoToken: "mock-listener-key" });`);
   const tab = await ff.newTab("https://manageonline.alldata.com/ro");
   await sleep(1200);
-  await ff.exec(`document.querySelector(".go").click();`);
+  await ff.click(".go");
   await until(() => world.labels.prints.length === 1, { timeout: 15000, what: "label print" });
   await until(() => world.listener.pings.length === 1, { timeout: 5000, what: "create_ro ping" });
 
@@ -142,7 +142,7 @@ test("Create R/O prints one label and tells the listener; Close, Cancel and esti
   });
 
   for (const selector of [".close-ro", ".cancel-ro", ".save-est", ".email-est"]) {
-    await ff.exec(`document.querySelector(arguments[0]).click();`, [selector]);
+    await ff.click(selector);
     await sleep(400);
   }
   await until(() => world.listener.pings.length === 5, { timeout: 8000, what: "four more pings" });
@@ -284,17 +284,21 @@ test("E. the logged-out popup says why, for Tools locked and Tools not running",
 
 test("F. SSF Order reference: logged out, then names load by themselves after a desk PIN sign-in", async () => {
   const ssf = await ff.newTab("https://www.ssfautoparts.com/checkout");
-  const hint = async () => {
+  const inPicker = async (selector) => {
     await ff.switchTo(ssf);
-    return ff.exec(`const root = document.getElementById("bf-ssf-lot-names"); return root ? root.lastElementChild.textContent : "";`);
+    return ff.shadow("#bf-ssf-lot-names", selector).catch(() => []);
+  };
+  const hint = async () => {
+    const [el] = await inPicker("div > div:last-child");
+    return el ? el.prop("textContent") : "";
   };
   const names = async () => {
-    await ff.switchTo(ssf);
-    return ff.exec(`return [...document.querySelectorAll("#bf-ssf-lot-names option")].map((o) => o.value).filter(Boolean);`);
+    const options = await inPicker("option");
+    return (await Promise.all(options.map((o) => o.prop("value")))).filter(Boolean);
   };
   const refresh = async () => {
-    await ff.switchTo(ssf);
-    await ff.exec(`document.querySelector("#bf-ssf-lot-names button").click();`);
+    const [button] = await inPicker("button");
+    await button.click();
   };
   await until(async () => /Desk is logged out/.test(await hint()), { timeout: 10000, what: "logged-out hint" });
   assert.deepEqual(await names(), []);
@@ -316,9 +320,11 @@ test("F. SSF Order reference: logged out, then names load by themselves after a 
   await until(async () => (await names()).length === 3, { timeout: 10000, what: "names after login" });
   assert.deepEqual(await names(), ["Baker", "Chen", "Whatcott"]);
   assert.match(await hint(), /^3 last names from On the Lot$/);
-  await ff.exec(
-    `const s = document.querySelector("#bf-ssf-lot-names select"); s.value = "Chen"; s.dispatchEvent(new Event("change", { bubbles: true }));`,
-  );
+  // The vendor page itself sees none of the names.
+  assert.equal(await ff.exec(`return document.getElementById("bf-ssf-lot-names").shadowRoot;`), null);
+  assert.equal(await ff.exec(`return document.querySelectorAll("option").length;`), 0);
+  const [select] = await inPicker("select");
+  await select.type("Chen");
   assert.equal(await ff.exec(`return document.getElementById("po").value;`), "Chen");
 
   world.shop.lot.items = [];
@@ -341,7 +347,7 @@ test("G. the popup shows when the last RO event reached the listener, and when t
   world.listener.status = 401;
   const tab = await ff.newTab("https://manageonline.alldata.com/ro");
   await sleep(1000);
-  await ff.exec(`document.querySelector(".close-ro").click();`);
+  await ff.click(".close-ro");
   await popupSettles("dwightKeyHint", /^The listener did not accept this key\. Paste the key again\.$/, "key refused line");
   world.listener.status = 200;
   await ff.switchTo(tab);

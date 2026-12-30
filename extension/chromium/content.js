@@ -492,7 +492,9 @@
     notifyFollow(eventName, fields, { force: true });
   }
 
+  /** Only a person's own click or key counts. AllData page scripts can fake these events. */
   function onPointer(event) {
+    if (event.isTrusted !== true) return;
     const path = eventPath(event);
     for (const node of path) {
       if (!node || node.nodeType !== 1) continue;
@@ -524,6 +526,7 @@
   }
 
   function onPointerDown(event) {
+    if (event.isTrusted !== true) return;
     for (const node of eventPath(event)) {
       if (!node || node.nodeType !== 1) continue;
       if (typeof api.isCreateControl === "function" && api.isCreateControl(node)) {

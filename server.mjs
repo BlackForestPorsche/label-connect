@@ -4,10 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
 import { describePrinter } from "./shared/detect.mjs";
+import { sharedProbe } from "./shared/probe.mjs";
 import { sendPdfToQueue, sendToQueue } from "./shared/print.mjs";
 import { safePageKey } from "./shared/media.mjs";
-import { corsAllowed, writeOriginAllowed } from "./shared/cors.mjs";
-import { labelsHost } from "./shared/bind.mjs";
+import { corsAllowed, isOtherLocalPage, writeOriginAllowed } from "./shared/cors.mjs";
+import { isLoopbackHostHeader, labelsHost } from "./shared/bind.mjs";
+import { labelsProof } from "./shared/bridge-secret.mjs";
 import { createRoPrintStore } from "./shared/ro-idempotency.mjs";
 import { normalizeRoPayload, planRoPrint, renderRoLabelPdf, roLabelLines } from "./shared/ro-label.mjs";
 import {
@@ -47,6 +49,16 @@ function exclusive(fn) {
   return run;
 }
 
+/** At most one printer check waits in the print queue, however many callers ask. */
+const probePrinter = sharedProbe(() => exclusive(() => describePrinter()));
+
+/** Another website's page. Labels' own page and local programs send neither header. */
+function fromForeignPage(req, url) {
+  const origin = String(req.headers.origin || "");
+  if (origin) return !corsAllowed(origin, req.method, url.pathname, url.searchParams);
+  return String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site";
+}
+
 async function readLabels() {
   try {
     const text = await readFile(labelsFile, "utf8");
@@ -63,6 +75,9 @@ function send(res, status, body, type = "application/json; charset=utf-8") {
     "content-type": type,
     "content-length": payload.length,
     "cache-control": "no-store",
+    // No other site may put the label editor in a frame.
+    "x-frame-options": "DENY",
+    "content-security-policy": "frame-ancestors 'none'",
   });
   res.end(payload);
 }
@@ -138,7 +153,23 @@ async function serveStatic(res, urlPath) {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  // A website can point its own name at 127.0.0.1; only answer for loopback names.
+  if (!isLoopbackHostHeader(req.headers.host, req.socket.localPort)) {
+    send(res, 403, { error: "host_not_allowed", message: "Labels only answers on 127.0.0.1 or localhost." });
+    return;
+  }
+  let url;
+  try {
+    // Fixed base: the Host header is caller input and must not steer the parser.
+    url = new URL(req.url || "/", "http://127.0.0.1");
+  } catch {
+    send(res, 400, { error: "Bad request address." });
+    return;
+  }
+  if (isOtherLocalPage(req.headers.origin, req.socket.localPort)) {
+    send(res, 403, { error: "origin_not_allowed", message: "This Labels service does not allow that web origin." });
+    return;
+  }
   try {
     if (applyCors(req, res, url)) return;
     if (!writeOriginAllowed(req.headers.origin, req.method, url.pathname, url.searchParams)) {
@@ -159,9 +190,21 @@ const server = createServer(async (req, res) => {
       send(res, 200, { size, cells });
       return;
     }
+    if (req.method === "GET" && url.pathname === "/api/prove") {
+      // A page of another site gets no Access-Control headers and cannot read the answer.
+      const answer = labelsProof(url.searchParams.get("nonce"), req.socket);
+      send(res, answer ? 200 : 503, answer || { error: "no_proof" });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/api/printer") {
-      const info = await exclusive(() => describePrinter());
-      send(res, 200, info);
+      if (fromForeignPage(req, url)) {
+        send(res, 403, {
+          error: "origin_not_allowed",
+          message: "This Labels service does not allow that web origin.",
+        });
+        return;
+      }
+      send(res, 200, await probePrinter());
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/labels") {
@@ -302,7 +345,14 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "GET") {
-      await serveStatic(res, decodeURIComponent(url.pathname));
+      let decoded;
+      try {
+        decoded = decodeURIComponent(url.pathname);
+      } catch {
+        send(res, 400, { error: "Bad request address." });
+        return;
+      }
+      await serveStatic(res, decoded);
       return;
     }
     send(res, 405, { error: "No" });
